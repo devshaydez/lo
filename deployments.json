@@ -1,0 +1,15 @@
+{
+  "network": "bscTestnet",
+  "chainId": 97,
+  "loContracts": {},
+  "zamaInfrastructure": {
+    "acl": "0x9Adac873Ae2f737AF011f0778305Cff0B220ac36",
+    "coprocessor": "0x24f6bBCd97E2FE90E43cb9C32B89A9828d8Ece08",
+    "kmsVerifier": "0x1F7CAD0c05fDED5F988683AdfDB4F242b310cdcB",
+    "inputVerifier": "0xDd378841F0125656b97818d9d371e1027Df4c424",
+    "confidentialTokenRegistry": "0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43",
+    "cUSDCMock": "0xbD875FBC6048461f703691793049Da082CeF9e78",
+    "USDCMock": "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC"
+  },
+  "note": "Phase 0: Zama infrastructure addresses verified on chain 97 on 2026-12-24. No Lo contracts deployed yet."
+}
