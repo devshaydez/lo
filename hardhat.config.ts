@@ -8,11 +8,11 @@ export default defineConfig({
     profiles: {
       default: {
         version: '0.8.27',
-        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun' },
+        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun', viaIR: true },
       },
       production: {
         version: '0.8.27',
-        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun' },
+        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun', viaIR: true },
       },
     },
   },
