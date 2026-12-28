@@ -32,6 +32,14 @@ void describe('leak audit on local mock fixture', () => {
       assert.ok(tx.logs.some((l) => l.topics[0] === TOPICS.repaymentConfirmed));
     }
   });
+  void it('missing samples are UNTESTED, never PASS', () => {
+    const empty: RecordedRun = { kind: 'x', label: 'empty', chainId: 31337, transactions: [] };
+    const rows = analyze(empty);
+    assert.equal(rows[1].verdict, 'UNTESTED');
+    assert.equal(rows[2].verdict, 'UNTESTED');
+    assert.equal(rows[3].verdict, 'UNTESTED');
+    assert.equal(rows[5].verdict, 'UNTESTED');
+  });
   void it('synthetic run with matching gas passes clamped and credential rows', () => {
     const clone: RecordedRun = JSON.parse(JSON.stringify(fixture));
     for (const tx of clone.transactions) {

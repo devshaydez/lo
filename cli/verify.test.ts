@@ -60,6 +60,24 @@ void describe('verify CLI', () => {
     );
     assert.deepEqual(results.map((r) => r.status), ['fail', 'fail']);
   });
+  void it('invalid recorded address fails, never reads as undeployed', async () => {
+    const { deployed, results } = await verifyDeployments(
+      { loContracts: { payrollRouter: 'not-an-address' } },
+      reader(),
+      () => null,
+    );
+    assert.equal(deployed, true);
+    assert.equal(results[0].status, 'fail');
+  });
+  void it('deployed without recorded transactions fails evidence check', async () => {
+    const { results } = await verifyDeployments(
+      { loContracts: { payrollRouter: ADDRESS }, codeHashes: { payrollRouter: HASH } },
+      reader(),
+      () => null,
+    );
+    assert.equal(results.at(-1)?.status, 'fail');
+    assert.match(results.at(-1)?.detail ?? '', /no transactions/);
+  });
   void it('deployed without RPC fails plainly', async () => {
     const { results } = await verifyDeployments(
       { loContracts: { payrollRouter: ADDRESS } },

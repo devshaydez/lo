@@ -1,4 +1,5 @@
 // Server only helpers for invite and drip routes.
+import { timingSafeEqual } from "node:crypto";
 import { FileInviteStore, MemoryInviteStore, type InviteStore } from "./invites";
 
 let store: InviteStore | null = null;
@@ -13,7 +14,10 @@ export function getInviteStore(): InviteStore {
 export function adminAuthorized(request: Request): boolean {
   const expected = process.env.LO_SERVER_ADMIN_TOKEN;
   if (!expected) return false;
-  return request.headers.get("x-lo-admin-token") === expected;
+  const given = request.headers.get("x-lo-admin-token") ?? "";
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function serverConfigured(): boolean {
@@ -29,6 +33,11 @@ export class RateLimiter {
     private windowMs: number,
   ) {}
   allow(key: string, nowMs = Date.now()): boolean {
+    if (this.hits.size > 10000) {
+      for (const [k, v] of this.hits) {
+        if (nowMs - v.windowStart >= this.windowMs) this.hits.delete(k);
+      }
+    }
     const entry = this.hits.get(key);
     if (!entry || nowMs - entry.windowStart >= this.windowMs) {
       this.hits.set(key, { count: 1, windowStart: nowMs });
@@ -41,4 +50,6 @@ export class RateLimiter {
 }
 
 export const dripLimiter = new RateLimiter(3, 24 * 3600 * 1000);
+export const dripGlobalLimiter = new RateLimiter(50, 24 * 3600 * 1000);
 export const inviteLimiter = new RateLimiter(30, 3600 * 1000);
+export const bindLimiter = new RateLimiter(60, 3600 * 1000);

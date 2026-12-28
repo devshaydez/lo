@@ -37,7 +37,7 @@ describe("payroll CSV", () => {
   it("parses rows and chunks at MAX_BATCH 3", () => {
     const rows = parsePayrollCsv("email,amount\na@example.com,10\nb@example.com,2.5\nc@example.com,1\nd@example.com,1");
     expect(rows).toHaveLength(4);
-    expect(chunkBatch(rows).map((b) => b.length)).toEqual([3, 1]);
+    expect(chunkBatch(rows).map((b) => b.length)).toEqual([2, 2]);
   });
   it("rejects bad rows", () => {
     expect(() => parsePayrollCsv("nope,10")).toThrow();

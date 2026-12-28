@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { bindInvite, publicInviteView } from "../../../../lib/invites";
-import { getInviteStore } from "../../../../lib/server";
+import { bindLimiter, getInviteStore } from "../../../../lib/server";
 
 // Binds a one-time invite token to the embedded wallet created at first
 // sign-in, after checking the signed in email matches the invited email.
@@ -8,6 +8,9 @@ import { getInviteStore } from "../../../../lib/server";
 // is sent by the owner or issuer account, not by this server, and only
 // after deployment.
 export async function POST(request: Request) {
+  if (!bindLimiter.allow("bind")) {
+    return NextResponse.json({ error: "Too many binding attempts. Try again later." }, { status: 429 });
+  }
   try {
     const body = await request.json();
     const store = getInviteStore();

@@ -118,6 +118,8 @@ await measure('InvoiceFactoring.issueInvoice', ctx.factoring.write.issueInvoice(
   [ctx.payer.account.address, invEnc.externalEuint64, due, invEnc.inputProof],
   { account: ctx.contractor.account },
 ));
+await measure('InvoiceFactoring.acceptInvoice',
+  ctx.factoring.write.acceptInvoice([invSim.result], { account: ctx.payer.account }));
 await measure('InvoiceFactoring.advanceAgainstInvoice',
   ctx.factoring.write.advanceAgainstInvoice([invSim.result], { account: ctx.contractor.account }));
 await measure('PayrollRouter.payInvoice', (async () => {
@@ -207,7 +209,7 @@ await measure('AdvancePool.closeEpoch', ctx.pool.write.closeEpoch({ account: ctx
 const output = {
   label: 'Local FHE mock estimates only. Chain 31337, mock confidential token. Not BSC testnet measurements.',
   measuredAt: new Date().toISOString(),
-  maxBatch: 3,
+  maxBatch: Number(await ctx.router.read.MAX_BATCH()),
   maxBatchNote: 'Batch of 2 is the measured safe maximum after audit fixes. Batch of 3 estimates above the mock transaction gas cap.',
   entries,
 };

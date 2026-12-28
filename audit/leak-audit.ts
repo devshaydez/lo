@@ -42,7 +42,7 @@ export type RecordedRun = {
 
 export type LeakRow = {
   question: string;
-  verdict: 'PASS' | 'LEAKS' | 'PUBLIC BY DESIGN';
+  verdict: 'PASS' | 'LEAKS' | 'PUBLIC BY DESIGN' | 'UNTESTED';
   evidence: string;
 };
 
@@ -90,15 +90,22 @@ export function analyze(run: RecordedRun): LeakRow[] {
   );
   const gasOrder = [...sized].sort((a, b) => gas(b) - gas(a)).map((t) => t.label);
   const amountOrder = [...sized]
-    .sort((a, b) => Number(BigInt(b.groundTruthAmountMicro as string) - BigInt(a.groundTruthAmountMicro as string)))
+    .sort((a, b) => {
+      const x = BigInt(a.groundTruthAmountMicro as string);
+      const y = BigInt(b.groundTruthAmountMicro as string);
+      return x === y ? 0 : x > y ? -1 : 1;
+    })
     .map((t) => t.label);
-  const rankingWorks = gasOrder.join(',') === amountOrder.join(',');
+  const rankingWorks = sized.length >= 2 && gasOrder.join(',') === amountOrder.join(',');
   const handles = sized.map((t) => t.handlesAfter?.runningTotalHandle ?? null);
   const handlesOpaque = handles.every((h) => h === null || /^0x[0-9a-fA-F]{64}$/.test(h));
   rows.push({
     question: 'Can I rank payment sizes from gas or handle changes?',
-    verdict: rankingWorks ? 'LEAKS' : 'PASS',
-    evidence: `Gas order (${gasOrder.join(' > ')}) does not match amount order (${amountOrder.join(' > ')}). Running total handles are opaque 32 byte values that change each payment (${handlesOpaque ? 'yes' : 'no'}), with no size ordering. Gas varies, but not with amount in this run.`,
+    verdict: sized.length < 2 ? 'UNTESTED' : rankingWorks ? 'LEAKS' : 'PASS',
+    evidence:
+      sized.length < 2
+        ? 'Fewer than two sized payment samples in this run, so this question is untested here.'
+        : `Gas order (${gasOrder.join(' > ')}) ${rankingWorks ? 'matches' : 'does not match'} amount order (${amountOrder.join(' > ')}). Running total handles are opaque 32 byte values (${handlesOpaque ? 'yes' : 'no'}), with no size ordering in the handle values themselves.`,
   });
 
   // Clamped versus normal.
@@ -114,12 +121,12 @@ export function analyze(run: RecordedRun): LeakRow[] {
     rows.push({
       question: 'Can I tell a clamped call from a normal one?',
       verdict: belowRange ? 'LEAKS' : 'PASS',
-      evidence: `Event and log shape match normal payments (${clamped.logs.length} logs, Payment event present: ${hasTopic(clamped, TOPICS.payment)}). Gas differs in this run: clamped ${gas(clamped)} versus normal range ${minNormal} to ${Math.max(...normalGas)}, ${pct(gas(clamped), minNormal)} below the normal minimum. ${belowRange ? 'That gas gap is a potential clamped signal and stays flagged until repeated testnet samples prove otherwise. Local mock gas includes cleartext FHE host execution, so testnet shape may differ.' : 'Gas sits inside the normal range.'} Log shape same as a normal payment: ${sameShape}.`,
+      evidence: `Clamped sample has ${clamped.logs.length} logs, Payment event present: ${hasTopic(clamped, TOPICS.payment)}, log count matches a normal payment: ${sameShape}. Gas in this run: clamped ${gas(clamped)} versus normal range ${minNormal} to ${Math.max(...normalGas)}. ${belowRange ? `That is ${pct(gas(clamped), minNormal)} below the normal minimum, a potential clamped signal that stays flagged until repeated testnet samples prove otherwise. Local mock gas includes cleartext FHE host execution, so testnet shape may differ.` : 'Gas sits inside the normal range.'}`,
     });
   } else {
     rows.push({
       question: 'Can I tell a clamped call from a normal one?',
-      verdict: 'PASS',
+      verdict: 'UNTESTED',
       evidence: 'No clamped sample in this run, so this question is untested here.',
     });
   }
@@ -132,12 +139,12 @@ export function analyze(run: RecordedRun): LeakRow[] {
     rows.push({
       question: 'Can I tell which vendors are approved?',
       verdict: diff > 0.02 ? 'LEAKS' : 'PASS',
-      evidence: `CredentialIssued event shape is identical (${approved.logs.length} logs each) and the approved flag is not in the event. Gas differs: approved ${gas(approved)} versus not approved ${gas(notApproved)}, a ${pct(gas(approved), gas(notApproved))} gap. ${diff > 0.02 ? 'One pair cannot separate approval from first write order effects, so this stays flagged as a potential leak until repeated samples in both orders are recorded after deployment.' : 'Gas gap is within noise for this run.'}`,
+      evidence: `CredentialIssued log counts: approved ${approved.logs.length}, not approved ${notApproved.logs.length}. The approved flag is not in the event. Gas differs: approved ${gas(approved)} versus not approved ${gas(notApproved)}, a ${pct(gas(approved), gas(notApproved))} gap. ${diff > 0.02 ? 'One pair cannot separate approval from first write order effects, so this stays flagged as a potential leak until repeated samples in both orders are recorded after deployment.' : 'Gas gap is within noise for this run.'}`,
     });
   } else {
     rows.push({
       question: 'Can I tell which vendors are approved?',
-      verdict: 'PASS',
+      verdict: 'UNTESTED',
       evidence: 'No credential pair in this run, so this question is untested here.',
     });
   }
@@ -158,7 +165,7 @@ export function analyze(run: RecordedRun): LeakRow[] {
   const repayments = payments.filter((t) => hasTopic(t, TOPICS.repaymentConfirmed));
   rows.push({
     question: 'Can I tell when an advance was repaid?',
-    verdict: repayments.length === payments.length && payments.length > 0 ? 'PASS' : 'LEAKS',
+    verdict: payments.length === 0 ? 'UNTESTED' : repayments.length === payments.length ? 'PASS' : 'LEAKS',
     evidence: `AdvanceRequested is public when an advance is requested (${advance ? 'present in this run, with payer and contractor indexed' : 'not in this run'}), so borrowing existence and timing are visible. RepaymentConfirmed appears in ${repayments.length} of ${payments.length} payments, including payments before any advance, so it does not mark which payment repaid. The repayment amount and split stay encrypted.`,
   });
 
@@ -220,7 +227,9 @@ export async function fetchDeploymentsRun(
   for (const entry of recorded) {
     const hash = entry.hash;
     const receipt = await rpc(rpcUrl, 'eth_getTransactionReceipt', [hash]);
+    if (!receipt) throw new Error(`No receipt for recorded transaction ${hash}.`);
     const tx = await rpc(rpcUrl, 'eth_getTransactionByHash', [hash]);
+    if (!tx) throw new Error(`No transaction found for ${hash}.`);
     const block = await rpc(rpcUrl, 'eth_getBlockByNumber', [receipt.blockNumber, false]);
     transactions.push({
       label: String(entry.label ?? 'transaction'),

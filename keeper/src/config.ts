@@ -28,6 +28,8 @@ export type KeeperConfig = {
   stateFile: string | null;
 };
 
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
 function list(value: string | undefined): string[] {
   return (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
@@ -40,29 +42,53 @@ export function parseConfig(env: Record<string, string | undefined>): KeeperConf
   const operatorExpiryBySchedule: Record<string, number> = {};
   for (const pair of list(env.LO_KEEPER_OPERATOR_EXPIRY)) {
     const [id, expiry] = pair.split(":");
-    if (!id || !expiry || !Number.isInteger(Number(expiry))) {
+    if (!id || !/^\d+$/.test(id) || !expiry || !Number.isInteger(Number(expiry)) || Number(expiry) <= 0) {
       throw new Error("LO_KEEPER_OPERATOR_EXPIRY entries must look like scheduleId:unixExpiry.");
     }
     operatorExpiryBySchedule[id] = Number(expiry);
   }
+  const pollSeconds = Number(env.LO_KEEPER_POLL_SECONDS ?? "60");
+  if (!Number.isFinite(pollSeconds) || pollSeconds < 5 || pollSeconds > 86400) {
+    throw new Error("LO_KEEPER_POLL_SECONDS must be between 5 and 86400.");
+  }
+  const maxRetries = Number(env.LO_KEEPER_MAX_RETRIES ?? "3");
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
+    throw new Error("LO_KEEPER_MAX_RETRIES must be an integer between 0 and 10.");
+  }
+  for (const [name, value] of [
+    ["LO_PAYROLL_ROUTER", env.LO_PAYROLL_ROUTER],
+    ["LO_PERIOD_TOTALS", env.LO_PERIOD_TOTALS],
+    ["LO_ADVANCE_POOL", env.LO_ADVANCE_POOL],
+    ["LO_TOKEN", env.LO_TOKEN],
+  ] as const) {
+    if (value && !ADDRESS_RE.test(value)) throw new Error(`${name} must be an address.`);
+  }
+  for (const payer of list(env.LO_KEEPER_PERIOD_PAYERS)) {
+    if (!ADDRESS_RE.test(payer)) throw new Error("LO_KEEPER_PERIOD_PAYERS entries must be addresses.");
+  }
+  const parseIds = (value: string | undefined, name: string): bigint[] =>
+    list(value).map((s) => {
+      if (!/^\d+$/.test(s)) throw new Error(`${name} entries must be non-negative integers.`);
+      return BigInt(s);
+    });
   return {
     chainId,
     rpcUrl: env.BSC_TESTNET_RPC_URL ?? null,
     allowTestnet: env.LO_KEEPER_ALLOW_TESTNET === "shay-approved",
     killSwitchEnv: env.LO_KEEPER_KILL === "1" || env.LO_KEEPER_KILL === "true",
     killSwitchFile: env.LO_KEEPER_KILL_FILE ?? null,
-    pollSeconds: Number(env.LO_KEEPER_POLL_SECONDS ?? "60"),
-    maxRetries: Number(env.LO_KEEPER_MAX_RETRIES ?? "3"),
+    pollSeconds,
+    maxRetries,
     contracts: {
       payrollRouter: env.LO_PAYROLL_ROUTER ?? null,
       periodTotals: env.LO_PERIOD_TOTALS ?? null,
       advancePool: env.LO_ADVANCE_POOL ?? null,
       token: env.LO_TOKEN ?? null,
     },
-    scheduleIds: list(env.LO_KEEPER_SCHEDULE_IDS).map((s) => BigInt(s)),
+    scheduleIds: parseIds(env.LO_KEEPER_SCHEDULE_IDS, "LO_KEEPER_SCHEDULE_IDS"),
     operatorExpiryBySchedule,
     periodPayers: list(env.LO_KEEPER_PERIOD_PAYERS),
-    epochIds: list(env.LO_KEEPER_EPOCH_IDS).map((s) => BigInt(s)),
+    epochIds: parseIds(env.LO_KEEPER_EPOCH_IDS, "LO_KEEPER_EPOCH_IDS"),
     closeEpochDue: env.LO_KEEPER_CLOSE_EPOCH === "1",
     closePeriodsDue: env.LO_KEEPER_CLOSE_PERIODS === "1",
     stateFile: env.LO_KEEPER_STATE_FILE ?? null,

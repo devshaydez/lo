@@ -11,7 +11,7 @@ import {
   type PublicClient,
   type WalletClient,
 } from "viem";
-import { bscTestnet } from "viem/chains";
+import { bscTestnet, hardhat } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import type { KeeperConfig } from "./config.js";
 import type { ChainClient, PublicDecryption, ScheduleInfo } from "./keeper.js";
@@ -31,6 +31,7 @@ const periodAbi = parseAbi([
   "function finalizePeriod(address payer, uint256 periodId, bytes abiEncodedCleartexts, bytes decryptionProof)",
 ]);
 const poolAbi = parseAbi([
+  "function currentEpoch() view returns (uint256)",
   "function epochInfo(uint256 epochId) view returns (bool closed, bool finalized, bool solvent, uint64 outstanding, uint64 deposited)",
   "function epochHandles(uint256 epochId) view returns (bytes32 outstanding, bytes32 deposited)",
   "function closeEpoch() returns (uint256 epochId)",
@@ -45,13 +46,15 @@ function need(value: string | null, name: string): `0x${string}` {
 export class ViemChainClient implements ChainClient {
   private publicClient: PublicClient;
   private walletClient: WalletClient;
+  private chain: typeof bscTestnet | typeof hardhat;
 
   constructor(private config: KeeperConfig, privateKey: string) {
+    this.chain = config.chainId === 31337 ? hardhat : bscTestnet;
     const transport = http(config.rpcUrl ?? undefined);
-    this.publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
+    this.publicClient = createPublicClient({ chain: this.chain, transport }) as PublicClient;
     this.walletClient = createWalletClient({
       account: privateKeyToAccount(privateKey as `0x${string}`),
-      chain: bscTestnet,
+      chain: this.chain,
       transport,
     }) as WalletClient;
   }
@@ -89,15 +92,28 @@ export class ViemChainClient implements ChainClient {
     }) as Promise<boolean>;
   }
   private async write(address: string | null, name: string, abi: never, functionName: string, args: unknown[]): Promise<string> {
-    const hash = await this.walletClient.writeContract({
-      address: need(address, name),
+    const target = need(address, name);
+    // Simulate first so a retry after an ambiguous failure rechecks on
+    // chain state instead of sending a second transaction blindly.
+    await this.publicClient.simulateContract({
+      address: target,
       abi,
       functionName,
       args,
       account: this.walletClient.account!,
-      chain: bscTestnet,
     } as never);
-    await this.publicClient.waitForTransactionReceipt({ hash });
+    const hash = await this.walletClient.writeContract({
+      address: target,
+      abi,
+      functionName,
+      args,
+      account: this.walletClient.account!,
+      chain: this.chain,
+    } as never);
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") {
+      throw new Error(`${functionName} transaction ${hash} reverted.`);
+    }
     return hash;
   }
   executeScheduled(scheduleId: bigint): Promise<string> {
@@ -136,6 +152,14 @@ export class ViemChainClient implements ChainClient {
       payer, periodId, d.abiEncodedCleartexts, d.decryptionProof,
     ]);
   }
+  async currentEpoch(): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
+      abi: poolAbi,
+      functionName: "currentEpoch",
+      args: [],
+    }) as Promise<bigint>;
+  }
   async epochInfo(epochId: bigint): Promise<{ closed: boolean; finalized: boolean }> {
     const result: any = await this.publicClient.readContract({
       address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
@@ -163,6 +187,7 @@ export class ViemChainClient implements ChainClient {
     ]);
   }
   async publicDecrypt(handles: string[]): Promise<PublicDecryption | null> {
+    if (this.config.chainId !== 97) return null;
     try {
       const [{ createFhevmClient }, { bscTestnet: fhevmBscTestnet }] = await Promise.all([
         import("@fhevm/sdk/viem"),

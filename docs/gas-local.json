@@ -1,120 +1,126 @@
 {
   "label": "Local FHE mock estimates only. Chain 31337, mock confidential token. Not BSC testnet measurements.",
-  "measuredAt": "2026-12-28T22:35:57.585Z",
-  "maxBatch": 3,
-  "maxBatchNote": "Batch of 3 fits HCU depth in the mock with the pool wired. Batch of 4 exceeded the HCU depth limit.",
+  "measuredAt": "2026-12-28T23:03:21.314Z",
+  "maxBatch": 2,
+  "maxBatchNote": "Batch of 2 is the measured safe maximum after audit fixes. Batch of 3 estimates above the mock transaction gas cap.",
   "entries": [
     {
       "function": "SpendPolicy.setPolicy",
-      "gasUsed": 1717961,
+      "gasUsed": 1717995,
       "globalHCU": 128,
       "maxHCUDepth": 32
     },
     {
       "function": "CredentialRegistry.issue",
-      "gasUsed": 686310,
+      "gasUsed": 686617,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "Token.setOperator",
-      "gasUsed": 46278,
+      "gasUsed": 46300,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "PayrollRouter.pay",
-      "gasUsed": 4795696,
-      "globalHCU": 5162386,
-      "maxHCUDepth": 2143000
+      "gasUsed": 5336559,
+      "globalHCU": 5907514,
+      "maxHCUDepth": 2156000
+    },
+    {
+      "function": "PayrollRouter.payBatch(1)",
+      "gasUsed": 5919127,
+      "globalHCU": 6640386,
+      "maxHCUDepth": 2712032
     },
     {
       "function": "PayrollRouter.payBatch(2)",
-      "gasUsed": 8719240,
-      "globalHCU": 10026484,
-      "maxHCUDepth": 3635032
-    },
-    {
-      "function": "PayrollRouter.payBatch(3)",
-      "gasUsed": 12062737,
-      "globalHCU": 14157678,
-      "maxHCUDepth": 4571032
+      "gasUsed": 9784421,
+      "globalHCU": 11516676,
+      "maxHCUDepth": 3648032
     },
     {
       "function": "AdvancePool.deposit",
-      "gasUsed": 1749218,
+      "gasUsed": 1750002,
       "globalHCU": 1635096,
       "maxHCUDepth": 573000
     },
     {
       "function": "AdvancePool.requestAdvance",
-      "gasUsed": 3610815,
-      "globalHCU": 5069192,
-      "maxHCUDepth": 2269000
+      "gasUsed": 4220349,
+      "globalHCU": 8058224,
+      "maxHCUDepth": 3559000
     },
     {
       "function": "PayrollRouter.pay (waterfall repayment)",
-      "gasUsed": 4919059,
-      "globalHCU": 5162194,
-      "maxHCUDepth": 2143000
+      "gasUsed": 5497242,
+      "globalHCU": 5907290,
+      "maxHCUDepth": 2156000
     },
     {
       "function": "AdvancePool.withdraw",
-      "gasUsed": 2057965,
+      "gasUsed": 2058746,
       "globalHCU": 2004160,
       "maxHCUDepth": 650000
     },
     {
       "function": "PayrollRouter.schedule",
-      "gasUsed": 551770,
+      "gasUsed": 553983,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "PayrollRouter.executeScheduled",
-      "gasUsed": 4643606,
-      "globalHCU": 5162194,
-      "maxHCUDepth": 2143000
+      "gasUsed": 5221785,
+      "globalHCU": 5907290,
+      "maxHCUDepth": 2156000
     },
     {
       "function": "InvoiceFactoring.issueInvoice",
-      "gasUsed": 709689,
+      "gasUsed": 712156,
       "globalHCU": 32,
       "maxHCUDepth": 32
     },
     {
+      "function": "InvoiceFactoring.acceptInvoice",
+      "gasUsed": 33203,
+      "globalHCU": 0,
+      "maxHCUDepth": 0
+    },
+    {
       "function": "InvoiceFactoring.advanceAgainstInvoice",
-      "gasUsed": 1899615,
-      "globalHCU": 2891128,
-      "maxHCUDepth": 2082000
+      "gasUsed": 1971495,
+      "globalHCU": 5142128,
+      "maxHCUDepth": 3372000
     },
     {
       "function": "PayrollRouter.payInvoice",
-      "gasUsed": 4546868,
-      "globalHCU": 4751130,
+      "gasUsed": 4689174,
+      "globalHCU": 4955162,
       "maxHCUDepth": 1936000
     },
     {
       "function": "SealedBidJobs.postJob",
-      "gasUsed": 521326,
+      "gasUsed": 521324,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "SealedBidJobs.submitBid",
-      "gasUsed": 503986,
+      "gasUsed": 506125,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "SealedBidJobs.submitBid",
-      "gasUsed": 486874,
+      "gasUsed": 488977,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "SealedBidJobs.submitBid",
-      "gasUsed": 486874,
+      "gasUsed": 489001,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
@@ -132,49 +138,49 @@
     },
     {
       "function": "SealedBidJobs.finalizeAward",
-      "gasUsed": 320004,
+      "gasUsed": 319980,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AuditorAccess.delegate",
-      "gasUsed": 155010,
+      "gasUsed": 155021,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AuditorAccess.revoke",
-      "gasUsed": 56583,
+      "gasUsed": 56594,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "IncomeProof.prove",
-      "gasUsed": 686287,
+      "gasUsed": 686297,
       "globalHCU": 152000,
       "maxHCUDepth": 152000
     },
     {
       "function": "PeriodTotals.closePeriod",
-      "gasUsed": 142480,
+      "gasUsed": 144681,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "PeriodTotals.finalizePeriod",
-      "gasUsed": 260855,
+      "gasUsed": 260945,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AdvancePool.closeEpoch",
-      "gasUsed": 204764,
+      "gasUsed": 205213,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AdvancePool.finalizeEpoch",
-      "gasUsed": 264042,
+      "gasUsed": 266583,
       "globalHCU": 0,
       "maxHCUDepth": 0
     }

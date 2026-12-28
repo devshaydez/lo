@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { dripLimiter } from "../../../lib/server";
+import { dripGlobalLimiter, dripLimiter } from "../../../lib/server";
 
 // tBNB drip fallback, the primary gas path. Refuses unless every guard is
 // set in server env: LO_DRIP_ALLOW_TESTNET=shay-approved (same approval
@@ -19,10 +19,10 @@ export async function POST(request: Request) {
   }
   const body = await request.json().catch(() => ({}));
   const address = String(body.address ?? "");
-  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address) || /^0x0{40}$/i.test(address)) {
     return NextResponse.json({ error: "A valid address is required." }, { status: 400 });
   }
-  if (!dripLimiter.allow(address.toLowerCase()) || !dripLimiter.allow("global")) {
+  if (!dripLimiter.allow(address.toLowerCase()) || !dripGlobalLimiter.allow("global")) {
     return NextResponse.json({ error: "Drip rate limit reached. Try again later." }, { status: 429 });
   }
   try {
@@ -35,6 +35,9 @@ export async function POST(request: Request) {
     const account = privateKeyToAccount(key as `0x${string}`);
     const client = createWalletClient({ account, chain: bscTestnet, transport: http(rpcUrl) });
     const amount = parseEther(process.env.LO_DRIP_AMOUNT_TBNB ?? "0.005");
+    if (amount <= 0n || amount > parseEther("0.01")) {
+      return NextResponse.json({ error: "Drip amount is capped at 0.01 tBNB." }, { status: 503 });
+    }
     const hash = await client.sendTransaction({ to: address as `0x${string}`, value: amount });
     return NextResponse.json({ hash });
   } catch {

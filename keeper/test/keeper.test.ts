@@ -29,6 +29,7 @@ function mockChain(overrides: Partial<ChainClient> = {}): ChainClient & { calls:
     periodTotalHandle: async () => "0xhandle",
     closePeriod: async () => { calls.push("closePeriod"); return "0xdef"; },
     finalizePeriod: async () => { calls.push("finalizePeriod"); return "0x123"; },
+    currentEpoch: async () => 1n,
     epochInfo: async () => ({ closed: true, finalized: false }),
     epochHandles: async () => ["0xh1", "0xh2"],
     closeEpoch: async () => { calls.push("closeEpoch"); return "0x456"; },
@@ -206,6 +207,33 @@ describe("finalize sequencing", () => {
     expect((await keeper2.runEpochs())[0].status).toBe("done");
     expect((await keeper2.runEpochs())[0].status).toBe("skipped");
     expect(ready.calls).toEqual(["finalizeEpoch"]);
+  });
+});
+
+describe("audit fixes", () => {
+  it("stale claimed job is retryable, fresh claim is skipped", async () => {
+    const chain = mockChain();
+    const store = new MemoryStore();
+    await store.put({ key: "schedule:7:1000", status: "claimed", txHash: null, updatedAt: Date.now() - 11 * 60 * 1000 });
+    const keeper = new Keeper({ config: config(), chain, store, sleep: noSleep });
+    expect((await keeper.runSchedules())[0].status).toBe("done");
+    expect(chain.calls).toEqual(["execute:7"]);
+  });
+  it("period close due flag closes once, not every pass", async () => {
+    const chain = mockChain({ currentPeriodOf: async () => 0n });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_PERIOD_PAYERS: PAYER, LO_KEEPER_CLOSE_PERIODS: "1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    expect((await keeper.runPeriods())[0].status).toBe("done");
+    expect((await keeper.runPeriods())[0].status).toBe("skipped");
+    expect(chain.calls).toEqual(["closePeriod"]);
+  });
+  it("config validation refuses bad poll, retries and addresses", () => {
+    expect(() => config({ LO_KEEPER_POLL_SECONDS: "0" })).toThrow("POLL");
+    expect(() => config({ LO_KEEPER_MAX_RETRIES: "99" })).toThrow("MAX_RETRIES");
+    expect(() => config({ LO_PAYROLL_ROUTER: "not-an-address" })).toThrow("address");
+    expect(() => config({ LO_KEEPER_SCHEDULE_IDS: "x" })).toThrow("SCHEDULE_IDS");
   });
 });
 

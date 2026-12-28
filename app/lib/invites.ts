@@ -3,7 +3,7 @@
 // bound embedded wallet address after first sign-in. Amounts are never
 // stored here and are rejected if a caller tries to attach them.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const INVITE_ROLES = [
@@ -80,7 +80,9 @@ export class FileInviteStore implements InviteStore {
   }
   private writeAll(invites: Invite[]): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, JSON.stringify(invites, null, 2), "utf8");
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(invites, null, 2), "utf8");
+    renameSync(tmp, this.path);
   }
   async put(invite: Invite): Promise<void> {
     const all = this.readAll().filter((i) => i.id !== invite.id);
@@ -175,15 +177,16 @@ export async function createInvite(
     throw new Error("Invites never store amounts.");
   }
   const email = String(input.email ?? "").trim().toLowerCase();
-  if (!EMAIL_RE.test(email)) throw new Error("A valid email is required.");
+  if (email.length > 254 || !EMAIL_RE.test(email)) throw new Error("A valid email is required.");
+  if (String(input.invitedBy ?? "").length > 200) throw new Error("Inviter label is too long.");
   if (!INVITE_ROLES.includes(input.role)) throw new Error("Unknown invite role.");
   const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   const ttl = input.ttlSeconds ?? 7 * 24 * 3600;
-  if (ttl <= 0) throw new Error("Invite ttl must be positive.");
+  if (ttl <= 0 || ttl > 30 * 24 * 3600) throw new Error("Invite ttl must be within 30 days.");
   let accountantExpiry: number | null = null;
   if (input.role === "accountant") {
-    if (!input.accountantExpiry || input.accountantExpiry <= now) {
-      throw new Error("Accountant invites must carry a future expiry date.");
+    if (!input.accountantExpiry || input.accountantExpiry <= now || input.accountantExpiry > now + 366 * 24 * 3600) {
+      throw new Error("Accountant invites must carry a future expiry date within one year.");
     }
     accountantExpiry = input.accountantExpiry;
   }
@@ -205,7 +208,25 @@ export async function createInvite(
   return { invite, token, magicLinkPath: `/invite?token=${encodeURIComponent(token)}` };
 }
 
+// In-process bind lock: concurrent binds of one token in this server
+// instance serialise, so the one-time check cannot race. A multi-instance
+// deployment needs a database transaction behind the same interface.
+// Note: the email checked here is supplied by the client. Before live
+// use it must come from a verified Privy server session, not the request
+// body. The token itself is the secret; the email check is a second lock,
+// not authentication. See docs/AUDIT.md.
+let bindQueue: Promise<unknown> = Promise.resolve();
+
 export async function bindInvite(
+  store: InviteStore,
+  input: { token: string; email: string; walletAddress: string; nowSeconds?: number },
+): Promise<{ invite: Invite; onChainStep: OnChainStep }> {
+  const run = bindQueue.then(() => bindInviteLocked(store, input));
+  bindQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function bindInviteLocked(
   store: InviteStore,
   input: { token: string; email: string; walletAddress: string; nowSeconds?: number },
 ): Promise<{ invite: Invite; onChainStep: OnChainStep }> {

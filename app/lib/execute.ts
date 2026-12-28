@@ -122,6 +122,9 @@ export async function executeContractAction(args: {
       ]);
       return send("submitBid", [BigInt(String(fields["job"] ?? "0")), enc.encryptedValues[0], enc.inputProof]);
     }
+    case "invoice-accept": {
+      return send("acceptInvoice", [BigInt(String(fields["invoice"] ?? "0"))]);
+    }
     case "invoice-advance": {
       return send("advanceAgainstInvoice", [BigInt(String(fields["invoice"] ?? "0"))]);
     }

@@ -32,6 +32,7 @@ export interface ChainClient {
   periodTotalHandle(payer: string, periodId: bigint): Promise<string>;
   closePeriod(payer: string): Promise<string>;
   finalizePeriod(payer: string, periodId: bigint, d: PublicDecryption): Promise<string>;
+  currentEpoch(): Promise<bigint>;
   epochInfo(epochId: bigint): Promise<{ closed: boolean; finalized: boolean }>;
   epochHandles(epochId: bigint): Promise<[string, string]>;
   closeEpoch(): Promise<string>;
@@ -93,7 +94,14 @@ export class Keeper {
     send: () => Promise<string>,
   ): Promise<JobOutcome> {
     const existing = await this.deps.store.get(key);
-    if (existing && existing.status !== "failed") {
+    // A fresh claim means another pass may be sending: skip. A claim older
+    // than ten minutes with no done record means the keeper died around
+    // the send. On chain state was rechecked by the caller before this
+    // key was built, so a stale claim is retryable instead of blocking
+    // the job forever.
+    const staleClaim =
+      existing?.status === "claimed" && Date.now() - existing.updatedAt > 10 * 60 * 1000;
+    if (existing && existing.status !== "failed" && !staleClaim) {
       log("info", "keeper.skip.idempotent", { job: key, priorStatus: existing.status });
       return { key, status: "skipped", reason: `already ${existing.status}`, txHash: existing.txHash ?? undefined };
     }
@@ -138,8 +146,8 @@ export class Keeper {
         log("warn", "keeper.schedule.no-expiry", { job: key });
         continue;
       }
-      if (now >= expiry) {
-        outcomes.push({ key, status: "skipped", reason: "operator grant expired or at expiry second" });
+      if (now + 30 >= expiry) {
+        outcomes.push({ key, status: "skipped", reason: "operator grant expired or within 30 seconds of expiry" });
         log("warn", "keeper.schedule.expired", { job: key });
         continue;
       }
@@ -165,40 +173,38 @@ export class Keeper {
         outcomes.push({ key: `period:${payer}`, status: "skipped", reason: "kill switch on" });
         continue;
       }
-      // closePeriod advances currentPeriodOf, so the period awaiting
-      // finalisation is current minus one. Finalise that first.
       const current = await this.deps.chain.currentPeriodOf(payer);
-      if (current > 0n) {
-        const periodId = current - 1n;
+      let waitingFinalize = false;
+      // Finalise every closed period, not only the latest, so periods
+      // closed while the keeper was down are not stranded.
+      for (let periodId = 0n; periodId < current; periodId++) {
+        if (this.killSwitchOn()) break;
         const info = await this.deps.chain.periodInfo(payer, periodId);
         const key = `period-finalize:${payer}:${periodId}`;
-        if (info.closed && !info.finalized) {
-          const handle = await this.deps.chain.periodTotalHandle(payer, periodId);
-          const decryption = await this.deps.chain.publicDecrypt([handle]);
-          if (!decryption) {
-            outcomes.push({ key, status: "waiting", reason: "public decryption not ready" });
-          } else {
-            outcomes.push(
-              await this.runIdempotent(key, () =>
-                this.deps.chain.finalizePeriod(payer, periodId, decryption),
-              ),
-            );
-          }
-          continue;
-        }
-        if (info.finalized) {
-          outcomes.push({ key, status: "skipped", reason: "already finalized" });
+        if (!info.closed || info.finalized) continue;
+        const handle = await this.deps.chain.periodTotalHandle(payer, periodId);
+        const decryption = await this.deps.chain.publicDecrypt([handle]);
+        if (!decryption) {
+          outcomes.push({ key, status: "waiting", reason: "public decryption not ready" });
+          waitingFinalize = true;
+        } else {
+          outcomes.push(
+            await this.runIdempotent(key, () =>
+              this.deps.chain.finalizePeriod(payer, periodId, decryption),
+            ),
+          );
         }
       }
-      // Closing is due driven by config flag, never every pass, so empty
-      // periods are not closed in a loop.
-      if (this.deps.config.closePeriodsDue) {
+      // Closing is a one-shot operator action per state file: the due
+      // flag left on must not close a fresh empty period every pass.
+      // Clear the period-close-once record to close another period.
+      if (this.deps.config.closePeriodsDue && !waitingFinalize && !this.killSwitchOn()) {
         outcomes.push(
-          await this.runIdempotent(`period-close:${payer}:${current}`, () =>
+          await this.runIdempotent(`period-close-once:${payer}`, () =>
             this.deps.chain.closePeriod(payer),
           ),
         );
-      } else if (current === 0n) {
+      } else if (current === 0n && !this.deps.config.closePeriodsDue) {
         outcomes.push({ key: `period:${payer}`, status: "waiting", reason: "no closed period and close not due" });
       }
     }
@@ -207,11 +213,18 @@ export class Keeper {
 
   async runEpochs(): Promise<JobOutcome[]> {
     const outcomes: JobOutcome[] = [];
+    const epochIds = [...this.deps.config.epochIds];
     if (this.deps.config.closeEpochDue && !this.killSwitchOn()) {
       const epochKey = `epoch-close:${this.deps.config.epochIds.join("-") || "current"}`;
-      outcomes.push(await this.runIdempotent(epochKey, () => this.deps.chain.closeEpoch()));
+      const closeOutcome = await this.runIdempotent(epochKey, () => this.deps.chain.closeEpoch());
+      outcomes.push(closeOutcome);
+      // Finalise the epoch just closed in the same pass when possible.
+      if (closeOutcome.status === "done" || closeOutcome.status === "skipped") {
+        const current = await this.deps.chain.currentEpoch();
+        if (current > 0n && !epochIds.includes(current - 1n)) epochIds.push(current - 1n);
+      }
     }
-    for (const epochId of this.deps.config.epochIds) {
+    for (const epochId of epochIds) {
       if (this.killSwitchOn()) {
         outcomes.push({ key: `epoch:${epochId}`, status: "skipped", reason: "kill switch on" });
         continue;

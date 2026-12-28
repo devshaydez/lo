@@ -2,7 +2,7 @@
 // dies after claiming, the next run sees the claim and skips instead of
 // double executing. On chain state (nextDue, finalized flags) is the
 // second guard.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type JobRecord = {
@@ -32,12 +32,11 @@ export class FileStore implements IdempotencyStore {
   constructor(private path: string) {}
   private readAll(): JobRecord[] {
     if (!existsSync(this.path)) return [];
-    try {
-      const parsed = JSON.parse(readFileSync(this.path, "utf8"));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+    // Fail closed on a corrupt state file. Returning an empty list would
+    // forget every claim and could double execute jobs.
+    const parsed = JSON.parse(readFileSync(this.path, "utf8"));
+    if (!Array.isArray(parsed)) throw new Error(`Keeper state file ${this.path} is corrupt. Refusing.`);
+    return parsed;
   }
   async get(key: string): Promise<JobRecord | null> {
     return this.readAll().find((r) => r.key === key) ?? null;
@@ -46,6 +45,8 @@ export class FileStore implements IdempotencyStore {
     const all = this.readAll().filter((r) => r.key !== record.key);
     all.push(record);
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, JSON.stringify(all, null, 2), "utf8");
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(all, null, 2), "utf8");
+    renameSync(tmp, this.path);
   }
 }
