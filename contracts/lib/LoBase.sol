@@ -14,6 +14,23 @@ import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 /// reach an FHE operation.
 abstract contract LoBase is ZamaBscConfig {
     address public owner;
+    bool private _entered;
+
+    error ReentrantCall();
+
+    /// @dev Defense in depth on fund-moving and hook entry points. Lo
+    /// accounting must read the transferred handle a token call returns,
+    /// so state updates follow external calls by design. The wired token
+    /// is trusted and ERC-7984 has no recipient callbacks, and this guard
+    /// stops a hostile or upgraded token re-entering the same contract
+    /// mid-accounting. Cross-contract Lo calls are sequential and each
+    /// contract holds its own guard, so legitimate wiring never nests.
+    modifier nonReentrant() {
+        if (_entered) revert ReentrantCall();
+        _entered = true;
+        _;
+        _entered = false;
+    }
 
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -33,6 +50,17 @@ abstract contract LoBase is ZamaBscConfig {
         if (newOwner == address(0)) revert ZeroAddress();
         emit OwnershipTransferred(owner, newOwner);
         owner = newOwner;
+    }
+
+    /// @notice Give up ownership permanently. After this, wiring, issuer
+    /// and parameter setters can never run again. The planned deploy
+    /// sequence treats this as an optional final step after end to end
+    /// verification, decided by Shay, because it also freezes keeper
+    /// rotation and issuer changes. AuditorAccess owners must not
+    /// renounce: they would lose delegation management.
+    function renounceOwnership() external onlyOwner {
+        emit OwnershipTransferred(owner, address(0));
+        owner = address(0);
     }
 
     function _zero64() internal returns (euint64) {
@@ -106,6 +134,15 @@ abstract contract LoBase is ZamaBscConfig {
     /// @notice Minimum via select, per the brief repayment waterfall rule.
     function _min64(euint64 a, euint64 b) internal returns (euint64) {
         return FHE.select(FHE.le(a, b), a, b);
+    }
+
+    /// @notice Basis points of an amount without overflow: split into
+    /// whole 10000 chunks and a remainder so neither product can wrap for
+    /// bps up to 10000. Result equals floor(amount * bps / 10000).
+    function _bpsOf(euint64 amount, uint64 bps) internal returns (euint64) {
+        euint64 whole = FHE.mul(FHE.div(amount, 10000), bps);
+        euint64 remainder = FHE.div(FHE.mul(FHE.rem(amount, 10000), bps), 10000);
+        return FHE.add(whole, remainder);
     }
 
     /// @notice Multiply by a plaintext factor with an overflow guard flag.

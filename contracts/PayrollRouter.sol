@@ -30,11 +30,12 @@ import {IAdvancePool, IInvoiceFactoring, IPeriodTotals} from "./interfaces/ILo.s
 /// AuditorAccess contract when one is set.
 contract PayrollRouter is LoBase {
     /// @notice Measured safe batch size in the local FHE mock with the
-    /// advance pool wired: batch of 3 used 14,157,870 global HCU and
-    /// 4,571,032 max depth, batch of 4 exceeded the HCU depth limit.
-    /// See docs/gas-local.json. Batches above this revert in plaintext.
-    /// Larger payrolls run as several batches.
-    uint256 public constant MAX_BATCH = 3;
+    /// advance pool wired. After the audit fixes (waterfall net gating,
+    /// aggregate ceiling accounting, reentrancy guard) a batch of 3
+    /// estimates above the mock transaction gas cap, so the safe maximum
+    /// is 2. See docs/GAS.md and docs/gas-local.json. Batches above this
+    /// revert in plaintext. Larger payrolls run as several batches.
+    uint256 public constant MAX_BATCH = 2;
 
     address public token;
     CredentialRegistry public registry;
@@ -78,6 +79,7 @@ contract PayrollRouter is LoBase {
     event ScheduleCancelled(uint256 indexed scheduleId);
 
     error NotAuthorizedSpender();
+    error SelfPayment();
     error BatchTooLarge();
     error BatchLengthMismatch();
     error InvalidSchedule();
@@ -151,6 +153,7 @@ contract PayrollRouter is LoBase {
 
     function pay(address contractor, externalEuint64 amountInput, bytes calldata inputProof)
         external
+        nonReentrant
         returns (uint256 paymentId)
     {
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
@@ -161,6 +164,7 @@ contract PayrollRouter is LoBase {
     /// agent sub-account. Agent caps are enforced inside the policy.
     function payFrom(address payer, address contractor, externalEuint64 amountInput, bytes calldata inputProof)
         external
+        nonReentrant
         returns (uint256 paymentId)
     {
         if (msg.sender != payer && !policy.isAgent(payer, msg.sender)) revert NotAuthorizedSpender();
@@ -176,10 +180,15 @@ contract PayrollRouter is LoBase {
     /// limit, every item clamps to zero.
     function payBatch(address[] calldata contractors, externalEuint64[] calldata amountInputs, bytes calldata inputProof)
         external
+        nonReentrant
         returns (uint256 firstPaymentId)
     {
         if (contractors.length != amountInputs.length) revert BatchLengthMismatch();
         if (contractors.length == 0 || contractors.length > MAX_BATCH) revert BatchTooLarge();
+        for (uint256 i = 0; i < contractors.length; i++) {
+            if (contractors[i] == address(0)) revert ZeroAddress();
+            if (contractors[i] == msg.sender) revert SelfPayment();
+        }
         firstPaymentId = nextPaymentId;
 
         euint64[] memory amounts = new euint64[](contractors.length);
@@ -215,11 +224,9 @@ contract PayrollRouter is LoBase {
         internal
         returns (euint64 gross)
     {
-        ebool approved = registry.approvedHandleFor(contractor);
-        euint8 tier = registry.tierHandleFor(contractor);
+        ebool approved = registry.approvedHandleFor(contractor, address(policy));
+        euint8 tier = registry.tierHandleFor(contractor, address(policy));
         FHE.allowTransient(amount, address(policy));
-        FHE.allowTransient(approved, address(policy));
-        FHE.allowTransient(tier, address(policy));
         ebool itemOk = policy.evaluateItem(msg.sender, msg.sender, amount, approved, tier);
         gross = FHE.select(FHE.and(cumulativeOk, itemOk), amount, _zero64());
         FHE.allowThis(gross);
@@ -235,8 +242,10 @@ contract PayrollRouter is LoBase {
         uint64 interval,
         uint64 firstDue,
         uint32 executions
-    ) external returns (uint256 scheduleId) {
-        if (contractor == address(0) || interval == 0 || executions == 0) revert InvalidSchedule();
+    ) external nonReentrant returns (uint256 scheduleId) {
+        if (contractor == address(0) || contractor == msg.sender || interval == 0 || executions == 0) {
+            revert InvalidSchedule();
+        }
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         scheduleId = nextScheduleId++;
         _schedules[scheduleId] = Schedule({
@@ -258,12 +267,13 @@ contract PayrollRouter is LoBase {
     /// all rechecked at execution time and clamp to zero on failure. A
     /// clamped execution still consumes one execution, so a keeper cannot
     /// retry-spam a failing payment inside one period.
-    function executeScheduled(uint256 scheduleId) external returns (uint256 paymentId) {
+    function executeScheduled(uint256 scheduleId) external nonReentrant returns (uint256 paymentId) {
         Schedule storage standing = _schedules[scheduleId];
         if (!standing.exists || standing.cancelled || standing.executionsLeft == 0) revert ScheduleNotActive();
         if (block.timestamp < standing.nextDue) revert ScheduleNotDue();
         standing.executionsLeft -= 1;
-        standing.nextDue += standing.interval;
+        uint256 nextDue = uint256(standing.nextDue) + uint256(standing.interval);
+        standing.nextDue = nextDue > type(uint64).max ? type(uint64).max : uint64(nextDue);
         paymentId = _pay(standing.payer, standing.payer, standing.contractor, standing.amount);
         emit ScheduleExecuted(scheduleId, paymentId);
     }
@@ -305,6 +315,7 @@ contract PayrollRouter is LoBase {
     /// its advance share and forwards the residual to the contractor.
     function payInvoice(uint256 invoiceId, externalEuint64 amountInput, bytes calldata inputProof)
         external
+        nonReentrant
         returns (uint256 paymentId)
     {
         if (invoiceFactoring == address(0)) revert InvoiceNotPayable();
@@ -330,6 +341,10 @@ contract PayrollRouter is LoBase {
         returns (uint256 paymentId)
     {
         if (contractor == address(0)) revert ZeroAddress();
+        // Self payment would let one actor manufacture a running total and
+        // draw advances against their own recycled money. Colluding payer
+        // and contractor pairs remain the stated trust limit.
+        if (contractor == payer) revert SelfPayment();
         euint64 gross = _clampedGross(payer, spender, contractor, amount);
         euint64 actualTotal = _moveWithWaterfall(payer, contractor, gross);
         paymentId = _recordPayment(payer, spender, contractor, actualTotal);
@@ -341,11 +356,9 @@ contract PayrollRouter is LoBase {
         internal
         returns (euint64 gross)
     {
-        ebool approved = registry.approvedHandleFor(contractor);
-        euint8 tier = registry.tierHandleFor(contractor);
+        ebool approved = registry.approvedHandleFor(contractor, address(policy));
+        euint8 tier = registry.tierHandleFor(contractor, address(policy));
         FHE.allowTransient(amount, address(policy));
-        FHE.allowTransient(approved, address(policy));
-        FHE.allowTransient(tier, address(policy));
         ebool ok = policy.evaluate(payer, spender, amount, approved, tier);
         gross = FHE.select(ok, amount, _zero64());
         FHE.allowThis(gross);
@@ -367,7 +380,12 @@ contract PayrollRouter is LoBase {
         euint64 netActual = _zero64();
         if (LoToken.operatorActive(token, payer, address(this))) {
             repayActual = LoToken.transferFrom(token, payer, repayTarget, repay);
-            netActual = LoToken.transferFrom(token, payer, contractor, net);
+            // Waterfall order guard. Token transfers clamp all or nothing,
+            // so if the repayment leg failed for low balance the net leg
+            // must not land on its own. Net moves only when the repayment
+            // leg moved in full (including the zero repayment case).
+            euint64 netToMove = FHE.select(FHE.eq(repayActual, repay), net, _zero64());
+            netActual = LoToken.transferFrom(token, payer, contractor, netToMove);
         }
         if (advancePool != address(0)) {
             FHE.allowTransient(repayActual, advancePool);

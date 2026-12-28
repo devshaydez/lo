@@ -107,6 +107,7 @@ contract AuditorAccess is LoBase {
         returns (address accountant, address contractAddress, uint64 expiry, bool active)
     {
         Grant storage grant = _grants[index];
-        return (grant.accountant, grant.contractAddress, grant.expiry, grant.active);
+        bool live = grant.active && grant.expiry > block.timestamp;
+        return (grant.accountant, grant.contractAddress, grant.expiry, live);
     }
 }

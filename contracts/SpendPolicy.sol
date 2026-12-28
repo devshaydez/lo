@@ -223,6 +223,7 @@ contract SpendPolicy is LoBase {
     function evaluate(address payer, address spender, euint64 amount, ebool approved, euint8 tier)
         external
         onlyRouter
+
         returns (ebool ok)
     {
         _rollWindow(payer);
@@ -239,6 +240,7 @@ contract SpendPolicy is LoBase {
     function evaluateCumulative(address payer, address spender, euint64 totalAmount)
         external
         onlyRouter
+
         returns (ebool ok)
     {
         _rollWindow(payer);
@@ -252,6 +254,7 @@ contract SpendPolicy is LoBase {
     function evaluateItem(address payer, address spender, euint64 amount, ebool approved, euint8 tier)
         external
         onlyRouter
+
         returns (ebool ok)
     {
         ok = _itemOk(payer, spender, amount, approved, tier);

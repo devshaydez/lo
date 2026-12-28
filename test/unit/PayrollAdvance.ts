@@ -65,21 +65,21 @@ void describe('C3 PayrollRouter', async function () {
     const ctx = await deployLo(connection);
     await setupPaying(ctx);
     await issueCredential(ctx, ctx.contractor2, true, 2);
-    const amounts = [100_000n, 150_000n, 200_000n];
+    const amounts = [100_000n, 150_000n];
     const enc = await encValues(ctx, ctx.router.address, ctx.payer,
       amounts.map((value) => ({ type: 'euint64', value })));
     const hash = await ctx.router.write.payBatch(
       [
-        [ctx.contractor.account.address, ctx.contractor2.account.address, ctx.contractor.account.address],
+        [ctx.contractor.account.address, ctx.contractor2.account.address],
         enc.encryptedValues, enc.inputProof,
       ],
       { account: ctx.payer.account },
     );
     const events = eventsNamed(await receipt(ctx, hash), ctx.router, 'Payment');
-    assert.equal(events.length, 3);
-    assert.equal(await balanceOf(ctx, ctx.contractor), 300_000n);
+    assert.equal(events.length, 2);
+    assert.equal(await balanceOf(ctx, ctx.contractor), 100_000n);
     assert.equal(await balanceOf(ctx, ctx.contractor2), 150_000n);
-    assert.equal(await runningTotal(ctx, ctx.payer, ctx.contractor), 300_000n);
+    assert.equal(await runningTotal(ctx, ctx.payer, ctx.contractor), 100_000n);
     const maxBatch = Number(await ctx.router.read.MAX_BATCH());
     const tooMany = Array.from({ length: maxBatch + 1 }, () => ctx.contractor.account.address);
     const enc2 = await encValues(ctx, ctx.router.address, ctx.payer,

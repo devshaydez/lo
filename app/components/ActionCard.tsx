@@ -85,7 +85,7 @@ export function ActionCard({
         ))}
         {action.id === "pay-batch" ? (
           <label>
-            Payroll CSV (email,amount per row, split into batches of 3)
+            Payroll CSV (email,amount per row, split into batches of 2)
             <textarea name="csv" rows={5} disabled={unavailable || needsSignIn} />
           </label>
         ) : null}

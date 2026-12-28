@@ -34,6 +34,10 @@ contract InvoiceFactoring is LoBase {
         uint64 dueDate;
         Status status;
         bool exists;
+        bool payerAccepted;
+        bool settlementStarted;
+        bool contractorCloseApproved;
+        bool payerCloseApproved;
     }
 
     address public token;
@@ -52,6 +56,8 @@ contract InvoiceFactoring is LoBase {
     event Deposited(address indexed lender);
     event Withdrawn(address indexed lender);
     event InvoiceIssued(uint256 indexed invoiceId, address indexed contractor, address indexed payer);
+    event InvoiceAccepted(uint256 indexed invoiceId, address indexed payer);
+    event InvoiceCloseApproved(uint256 indexed invoiceId, address indexed approver);
     event InvoiceAdvanced(uint256 indexed invoiceId, address indexed contractor);
     event InvoiceSettled(uint256 indexed invoiceId);
     event InvoiceClosed(uint256 indexed invoiceId);
@@ -63,6 +69,10 @@ contract InvoiceFactoring is LoBase {
     error NotContractor();
     error InvoiceNotIssued();
     error InvoiceNotOpen();
+    error NotPayer();
+    error InvoiceNotAccepted();
+    error InvoicePastDue();
+    error SelfInvoice();
 
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
@@ -92,7 +102,7 @@ contract InvoiceFactoring is LoBase {
         emit AdvanceRateSet(msg.sender);
     }
 
-    function deposit(externalEuint64 amountInput, bytes calldata inputProof) external {
+    function deposit(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         euint64 actual = _zero64();
         if (LoToken.operatorActive(token, msg.sender, address(this))) {
@@ -106,7 +116,7 @@ contract InvoiceFactoring is LoBase {
         emit Deposited(msg.sender);
     }
 
-    function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external {
+    function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         ebool ok = FHE.and(FHE.le(amount, _ensure64(_positions[msg.sender])), FHE.le(amount, _liquidity));
         euint64 granted = FHE.select(ok, amount, _zero64());
@@ -121,9 +131,11 @@ contract InvoiceFactoring is LoBase {
 
     function issueInvoice(address payer, externalEuint64 faceValueInput, uint64 dueDate, bytes calldata inputProof)
         external
+        nonReentrant
         returns (uint256 invoiceId)
     {
         if (payer == address(0)) revert ZeroAddress();
+        if (payer == msg.sender) revert SelfInvoice();
         euint64 faceValue = FHE.fromExternal(faceValueInput, inputProof);
         invoiceId = nextInvoiceId++;
         Invoice storage invoice = _invoices[invoiceId];
@@ -139,18 +151,34 @@ contract InvoiceFactoring is LoBase {
         emit InvoiceIssued(invoiceId, msg.sender, payer);
     }
 
+    /// @notice The named payer accepts the invoice. Without acceptance
+    /// anyone could invent an invoice against any payer and draw the
+    /// advance from lender funds. Acceptance is plaintext workflow state:
+    /// it reveals the payer acknowledges this invoice, not its amount,
+    /// which the payer can already decrypt as a granted reader.
+    function acceptInvoice(uint256 invoiceId) external nonReentrant {
+        Invoice storage invoice = _invoices[invoiceId];
+        if (!invoice.exists) revert NoInvoice();
+        if (invoice.payer != msg.sender) revert NotPayer();
+        if (invoice.status != Status.Issued || invoice.settlementStarted) revert InvoiceNotIssued();
+        invoice.payerAccepted = true;
+        emit InvoiceAccepted(invoiceId, msg.sender);
+    }
+
     /// @notice Take the advance. Only the contractor, only once, while
-    /// the invoice is issued. Clamps to zero above liquidity.
-    function advanceAgainstInvoice(uint256 invoiceId) external {
+    /// the invoice is issued, payer accepted, unsettled and not past due.
+    /// Clamps to zero above liquidity.
+    function advanceAgainstInvoice(uint256 invoiceId) external nonReentrant {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
         if (invoice.contractor != msg.sender) revert NotContractor();
-        if (invoice.status != Status.Issued) revert InvoiceNotIssued();
+        if (invoice.status != Status.Issued || invoice.settlementStarted) revert InvoiceNotIssued();
+        if (!invoice.payerAccepted) revert InvoiceNotAccepted();
+        if (block.timestamp > invoice.dueDate) revert InvoicePastDue();
         invoice.status = Status.Advanced;
 
-        (euint64 product, ebool mulOk) = _mulPlainChecked(invoice.faceValue, advanceRateBps);
-        euint64 advance = FHE.div(product, 10000);
-        ebool ok = FHE.and(mulOk, FHE.le(advance, _liquidity));
+        euint64 advance = _bpsOf(invoice.faceValue, advanceRateBps);
+        ebool ok = FHE.le(advance, _liquidity);
         euint64 granted = FHE.select(ok, advance, _zero64());
         euint64 actual = LoToken.transfer(token, msg.sender, granted);
         ebool landed = FHE.and(ok, FHE.eq(actual, granted));
@@ -171,17 +199,22 @@ contract InvoiceFactoring is LoBase {
     function settle(uint256 invoiceId, euint64 paid)
         external
         onlyRouter
+        nonReentrant
         returns (euint64 kept, euint64 residualActual)
     {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
+        if (invoice.status == Status.Settled || invoice.status == Status.Cancelled) revert InvoiceNotOpen();
+        // Any settlement payment consumes the advance right, so an invoice
+        // paid without an advance cannot then be factored as well.
+        invoice.settlementStarted = true;
         euint64 outstanding = _ensure64(invoice.advanceOutstanding);
         kept = _min64(paid, outstanding);
         euint64 residual = FHE.sub(paid, kept);
         residualActual = LoToken.transfer(token, invoice.contractor, residual);
         invoice.advanceOutstanding = FHE.sub(outstanding, kept);
         _grant64(invoice.advanceOutstanding, invoice.contractor, invoice.payer);
-        _totalOutstanding = FHE.sub(_totalOutstanding, kept);
+        _totalOutstanding = _subFloor(_totalOutstanding, kept);
         // Liquidity grows by what stayed here: the kept share plus any
         // residual that could not move.
         _liquidity = _clampAdd(_liquidity, FHE.sub(paid, residualActual));
@@ -192,19 +225,25 @@ contract InvoiceFactoring is LoBase {
         emit InvoiceSettled(invoiceId);
     }
 
-    /// @notice Mark settled once the parties agree the invoice is done.
-    /// Outstanding is encrypted, so closing is a plaintext workflow step
-    /// by the contractor or payer, not an amount check.
-    function closeInvoice(uint256 invoiceId) external {
+    /// @notice Close once both parties approve. Outstanding is encrypted,
+    /// so closing is a plaintext workflow step, not an amount check.
+    /// Requiring both approvals stops either party closing unilaterally
+    /// while an advance is still outstanding and blocking settlement.
+    function closeInvoice(uint256 invoiceId) external nonReentrant {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
         if (msg.sender != invoice.contractor && msg.sender != invoice.payer) revert NotContractor();
         if (invoice.status == Status.Settled || invoice.status == Status.Cancelled) revert InvoiceNotOpen();
-        invoice.status = Status.Settled;
-        emit InvoiceClosed(invoiceId);
+        if (msg.sender == invoice.contractor) invoice.contractorCloseApproved = true;
+        if (msg.sender == invoice.payer) invoice.payerCloseApproved = true;
+        emit InvoiceCloseApproved(invoiceId, msg.sender);
+        if (invoice.contractorCloseApproved && invoice.payerCloseApproved) {
+            invoice.status = Status.Settled;
+            emit InvoiceClosed(invoiceId);
+        }
     }
 
-    function cancelInvoice(uint256 invoiceId) external {
+    function cancelInvoice(uint256 invoiceId) external nonReentrant {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
         if (invoice.contractor != msg.sender) revert NotContractor();
@@ -221,6 +260,20 @@ contract InvoiceFactoring is LoBase {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
         return (invoice.contractor, invoice.payer, invoice.dueDate, uint8(invoice.status));
+    }
+
+    function invoiceFlags(uint256 invoiceId)
+        external
+        view
+        returns (bool payerAccepted, bool settlementStarted, bool contractorCloseApproved, bool payerCloseApproved)
+    {
+        Invoice storage invoice = _invoices[invoiceId];
+        return (
+            invoice.payerAccepted,
+            invoice.settlementStarted,
+            invoice.contractorCloseApproved,
+            invoice.payerCloseApproved
+        );
     }
 
     function faceValueHandle(uint256 invoiceId) external view returns (euint64) {

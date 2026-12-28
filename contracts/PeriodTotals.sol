@@ -25,10 +25,12 @@ contract PeriodTotals is LoBase {
     mapping(address => uint256) public currentPeriodOf;
     mapping(address => mapping(uint256 => Period)) private _periods;
     mapping(address => address) public auditorAccessOf;
+    mapping(address => bool) public keeperCloseAllowed;
 
     event RouterSet(address indexed router);
     event KeeperSet(address indexed keeper);
     event AuditorAccessSet(address indexed payer, address indexed auditorAccess);
+    event KeeperCloseAllowedSet(address indexed payer, bool allowed);
     event PeriodClosed(address indexed payer, uint256 indexed periodId);
     event PeriodFinalized(address indexed payer, uint256 indexed periodId);
 
@@ -58,6 +60,14 @@ contract PeriodTotals is LoBase {
         emit AuditorAccessSet(msg.sender, auditorAccess);
     }
 
+    /// @notice Closing publishes the period total, so the keeper may only
+    /// close for a payer who opted in. The payer can always close their
+    /// own period and can revoke this at any time.
+    function setKeeperCloseAllowed(bool allowed) external {
+        keeperCloseAllowed[msg.sender] = allowed;
+        emit KeeperCloseAllowedSet(msg.sender, allowed);
+    }
+
     /// @notice Record an actual payment total. Router only. No event per
     /// payment here: the router payment event already marks existence,
     /// and a second event would add timing correlation for no benefit.
@@ -73,7 +83,9 @@ contract PeriodTotals is LoBase {
     /// stored total handle itself: later payments write new handles into
     /// the next period and cannot change the snapshot value.
     function closePeriod(address payer) external returns (uint256 periodId) {
-        if (msg.sender != payer && msg.sender != keeper) revert NotPayerOrKeeper();
+        if (msg.sender != payer && !(msg.sender == keeper && keeperCloseAllowed[payer])) {
+            revert NotPayerOrKeeper();
+        }
         periodId = currentPeriodOf[payer];
         Period storage period = _periods[payer][periodId];
         period.total = _ensure64(period.total);

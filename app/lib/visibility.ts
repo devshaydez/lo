@@ -89,7 +89,7 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
   },
   "pay-batch": {
     action: "pay-batch",
-    title: "Pay a batch (up to 3 per transaction)",
+    title: "Pay a batch (up to 2 per transaction)",
     you: "Every amount in the batch and each running total.",
     cells: {
       issuer: no("Any amount in the batch."),
@@ -97,7 +97,7 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
       auditor: yes("Only if you delegated access that has not expired."),
       lender: no("Any amount in the batch."),
       public: pub(
-        "That a batch happened, the payer address, the count (up to 3) and the time. Not the amount of any row.",
+        "That a batch happened, the payer address, the count (up to 2) and the time. Not the amount of any row.",
       ),
     },
   },

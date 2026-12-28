@@ -4,7 +4,7 @@
 
 export const BSC_TESTNET_CHAIN_ID = 97;
 export const BSC_TESTNET_EXPLORER = "https://testnet.bscscan.com";
-export const MAX_BATCH = 3; // measured HCU depth limit, see docs/GAS.md
+export const MAX_BATCH = 2; // measured safe maximum after audit fixes, see docs/GAS.md
 
 export type Deployments = {
   network?: string;

@@ -11,8 +11,12 @@ import {LoBase} from "./lib/LoBase.sol";
 /// payment clamps to zero with the same on-chain shape as an approved one.
 /// @dev Readers: the subject and the issuing issuer only. Other Lo
 /// contracts receive transient access for same-transaction computation
-/// through approvedHandleFor and tierHandleFor. Transient access does not
-/// grant user decryption. Revocation replaces the stored handles with
+/// through approvedHandleFor and tierHandleFor, which only the wired
+/// router may call. Transient access is computation access: a caller who
+/// could obtain it freely could derive a fresh handle from the flag and
+/// grant themselves decryption of the derived value, so these functions
+/// are router only and grant transient access to the router and the
+/// policy contract it names, never to an arbitrary caller. Revocation replaces the stored handles with
 /// encrypted false and tier zero. A handle that was already granted
 /// cannot be un-granted in the ACL, so a subject who saved the old handle
 /// can still decrypt that old value. New payments always read the new
@@ -25,6 +29,7 @@ contract CredentialRegistry is LoBase {
         bool exists;
     }
 
+    address public router;
     mapping(address => bool) public isIssuer;
     mapping(address => Credential) private _credentials;
 
@@ -32,10 +37,13 @@ contract CredentialRegistry is LoBase {
     euint8 private _zeroTierHandle;
 
     event IssuerSet(address indexed issuer);
+    event RouterSet(address indexed router);
     event CredentialIssued(address indexed subject, address indexed issuer);
     event CredentialRevoked(address indexed subject, address indexed issuer);
 
     error NotIssuer();
+    error NotRouter();
+    error CredentialOwnedByAnotherIssuer();
     error NoCredential();
     error NotCredentialIssuer();
 
@@ -44,6 +52,12 @@ contract CredentialRegistry is LoBase {
         FHE.allowThis(_falseHandle);
         _zeroTierHandle = FHE.asEuint8(0);
         FHE.allowThis(_zeroTierHandle);
+    }
+
+    function setRouter(address newRouter) external onlyOwner {
+        if (newRouter == address(0)) revert ZeroAddress();
+        router = newRouter;
+        emit RouterSet(newRouter);
     }
 
     function setIssuer(address issuer, bool allowed) external onlyOwner {
@@ -57,9 +71,14 @@ contract CredentialRegistry is LoBase {
     /// One input proof covers both the flag and the tier.
     function issue(address subject, externalEbool approvedInput, externalEuint8 tierInput, bytes calldata inputProof)
         external
+
     {
         if (!isIssuer[msg.sender]) revert NotIssuer();
         if (subject == address(0)) revert ZeroAddress();
+        Credential storage existing = _credentials[subject];
+        if (existing.exists && existing.issuer != msg.sender && msg.sender != owner) {
+            revert CredentialOwnedByAnotherIssuer();
+        }
         ebool approved = FHE.fromExternal(approvedInput, inputProof);
         euint8 tier = FHE.fromExternal(tierInput, inputProof);
         _credentials[subject] = Credential({approved: approved, tier: tier, issuer: msg.sender, exists: true});
@@ -105,15 +124,23 @@ contract CredentialRegistry is LoBase {
         return credential.tier;
     }
 
-    /// @notice Handle with transient access for a calling Lo contract to
-    /// use in the same transaction. Not a decryption grant.
-    function approvedHandleFor(address subject) external returns (ebool handle) {
+    /// @notice Handle with transient access for the wired router and the
+    /// policy contract it names, for same-transaction computation only.
+    /// Router only: free transient access would be a decryption oracle
+    /// through derived handles. The policy grant is made here directly
+    /// rather than re-granted by the router, so no transient re-delegation
+    /// chain is relied on.
+    function approvedHandleFor(address subject, address alsoAllow) external returns (ebool handle) {
+        if (msg.sender != router) revert NotRouter();
         handle = approvedHandle(subject);
         FHE.allowTransient(handle, msg.sender);
+        if (alsoAllow != address(0) && alsoAllow != msg.sender) FHE.allowTransient(handle, alsoAllow);
     }
 
-    function tierHandleFor(address subject) external returns (euint8 handle) {
+    function tierHandleFor(address subject, address alsoAllow) external returns (euint8 handle) {
+        if (msg.sender != router) revert NotRouter();
         handle = tierHandle(subject);
         FHE.allowTransient(handle, msg.sender);
+        if (alsoAllow != address(0) && alsoAllow != msg.sender) FHE.allowTransient(handle, alsoAllow);
     }
 }

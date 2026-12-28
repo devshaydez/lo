@@ -29,6 +29,7 @@ export async function deployLo(connection: any): Promise<any> {
   const auditor = await viem.deployContract('AuditorAccess', [payer.account.address]);
 
   await registry.write.setIssuer([issuer.account.address, true]);
+  await registry.write.setRouter([router.address]);
   await policy.write.setRouter([router.address]);
   await pool.write.setRouter([router.address]);
   await pool.write.setKeeper([keeper.account.address]);
@@ -39,6 +40,8 @@ export async function deployLo(connection: any): Promise<any> {
   await router.write.setInvoiceFactoring([factoring.address]);
   await router.write.setPeriodTotals([periodTotals.address]);
   await router.write.setIncomeProof([incomeProof.address]);
+  // Demo payer opts in to keeper period close, as a real payer must.
+  await periodTotals.write.setKeeperCloseAllowed([true], { account: payer.account });
 
   const ctx: any = {
     connection, fhevm, viem, pc, wallets,

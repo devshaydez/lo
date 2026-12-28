@@ -60,9 +60,11 @@ contract SealedBidJobs is LoBase {
     error JobNotEvaluated();
     error JobNotAwarding();
     error DeadlineNotReached();
+    error PayerCannotBid();
 
     function postJob(externalEuint64 reserveCeilingInput, uint64 deadline, bytes calldata inputProof)
         external
+
         returns (uint256 jobId)
     {
         euint64 ceiling = FHE.fromExternal(reserveCeilingInput, inputProof);
@@ -79,9 +81,13 @@ contract SealedBidJobs is LoBase {
 
     /// @notice Submit or replace a quote before the deadline. The quote
     /// is granted to the bidder only. The payer cannot decrypt any bid.
-    function submitBid(uint256 jobId, externalEuint64 quoteInput, bytes calldata inputProof) external {
+    function submitBid(uint256 jobId, externalEuint64 quoteInput, bytes calldata inputProof)
+        external
+
+    {
         Job storage job = _jobs[jobId];
         if (!job.exists) revert NoJob();
+        if (msg.sender == job.payer) revert PayerCannotBid();
         if (job.status != JobStatus.Open || block.timestamp >= job.deadline) revert BiddingClosed();
         if (!_hasBid[jobId][msg.sender]) {
             if (job.bidders.length >= MAX_BIDS) revert TooManyBids();
@@ -135,6 +141,7 @@ contract SealedBidJobs is LoBase {
     /// payer already received the quote handle at evaluation.
     function finalizeAward(uint256 jobId, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof)
         external
+
     {
         Job storage job = _jobs[jobId];
         if (!job.exists) revert NoJob();

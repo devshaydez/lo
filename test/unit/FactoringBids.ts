@@ -24,6 +24,7 @@ async function issueInvoice(ctx: any, face: bigint): Promise<bigint> {
     [ctx.payer.account.address, enc.externalEuint64, due, enc.inputProof],
     { account: ctx.contractor.account },
   );
+  await ctx.factoring.write.acceptInvoice([sim.result], { account: ctx.payer.account });
   return sim.result;
 }
 
@@ -54,6 +55,7 @@ void describe('C6 InvoiceFactoring', async function () {
     assert.equal(await dec64(ctx, ctx.factoring, outstanding2, ctx.contractor), 0n);
     assert.equal(await runningTotal(ctx, ctx.payer, ctx.contractor), 500_000n);
     await ctx.factoring.write.closeInvoice([invoiceId], { account: ctx.contractor.account });
+    await ctx.factoring.write.closeInvoice([invoiceId], { account: ctx.payer.account });
     const info = await ctx.factoring.read.invoiceInfo([invoiceId]);
     assert.equal(info[3], 2);
   });

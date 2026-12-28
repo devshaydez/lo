@@ -57,7 +57,7 @@ await measure('Token.setOperator', (async () => {
 })());
 
 await measure('PayrollRouter.pay', pay(ctx, ctx.payer, ctx.contractor, 500_000n));
-for (const n of [2, 3]) {
+for (const n of [1, 2]) {
   const targets = Array.from({ length: n }, () => ctx.contractor.account.address);
   const enc = await encValues(ctx, ctx.router.address, ctx.payer,
     targets.map(() => ({ type: 'euint64', value: 10_000n })));
@@ -208,7 +208,7 @@ const output = {
   label: 'Local FHE mock estimates only. Chain 31337, mock confidential token. Not BSC testnet measurements.',
   measuredAt: new Date().toISOString(),
   maxBatch: 3,
-  maxBatchNote: 'Batch of 3 fits HCU depth in the mock with the pool wired. Batch of 4 exceeded the HCU depth limit.',
+  maxBatchNote: 'Batch of 2 is the measured safe maximum after audit fixes. Batch of 3 estimates above the mock transaction gas cap.',
   entries,
 };
 writeFileSync('docs/gas-local.json', `${JSON.stringify(output, null, 2)}\n`);

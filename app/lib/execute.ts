@@ -11,6 +11,7 @@
 import { encodeFunctionData, parseUnits } from "viem";
 import type { ContractAction } from "./contracts";
 import { chunkBatch, parsePayrollCsv } from "./contracts";
+import { MAX_BATCH } from "./config";
 import type { AppConfig } from "./config";
 import type { LoWallet } from "../components/wallet-context";
 import { encryptValuesFor } from "./fhe";
@@ -133,7 +134,7 @@ export async function executeContractAction(args: {
       const rows = parsePayrollCsv(String(fields["csv"] ?? ""));
       const batches = chunkBatch(rows);
       throw counterpartyBlocked(
-        `Payroll batch (${rows.length} rows in ${batches.length} batches of up to 3)`,
+        `Payroll batch (${rows.length} rows in ${batches.length} batches of up to ${MAX_BATCH})`,
       );
     }
     default:

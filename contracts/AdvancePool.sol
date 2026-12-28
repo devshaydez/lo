@@ -45,6 +45,7 @@ contract AdvancePool is LoBase {
 
     mapping(address => euint64) private _positions;
     mapping(address => mapping(address => euint64)) private _outstanding;
+    mapping(address => euint64) private _outstandingByContractor;
     mapping(address => euint64) private _lastAdvanceNet;
 
     struct Epoch {
@@ -72,6 +73,7 @@ contract AdvancePool is LoBase {
     event EpochFinalized(uint256 indexed epochId);
 
     error NotRouter();
+    error SelfAdvance();
     error NotKeeperOrOwner();
     error InvalidParameters();
     error EpochNotClosed();
@@ -123,7 +125,7 @@ contract AdvancePool is LoBase {
         emit CeilingSet(msg.sender);
     }
 
-    function deposit(externalEuint64 amountInput, bytes calldata inputProof) external {
+    function deposit(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         euint64 actual = _zero64();
         if (LoToken.operatorActive(token, msg.sender, address(this))) {
@@ -139,7 +141,7 @@ contract AdvancePool is LoBase {
 
     /// @notice Withdraw principal, clamped to the lender position and to
     /// pool liquidity. Money lent out cannot be withdrawn until repaid.
-    function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external {
+    function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         ebool ok = FHE.and(
             FHE.le(amount, _ensure64(_positions[msg.sender])),
@@ -158,8 +160,12 @@ contract AdvancePool is LoBase {
     /// @notice Request an advance against pay from one payer. The running
     /// total handle is read from the router, which grants this pool
     /// persistent access to running total handles when wired.
-    function requestAdvance(address payer, externalEuint64 amountInput, bytes calldata inputProof) external {
+    function requestAdvance(address payer, externalEuint64 amountInput, bytes calldata inputProof)
+        external
+        nonReentrant
+    {
         if (payer == address(0)) revert ZeroAddress();
+        if (payer == msg.sender) revert SelfAdvance();
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         (ebool ok, euint64 net, euint64 fee) = _advanceQuote(payer, amount);
         euint64 grantedNet = FHE.select(ok, net, _zero64());
@@ -174,6 +180,9 @@ contract AdvancePool is LoBase {
         euint64 outstanding = _ensure64(_outstanding[payer][msg.sender]);
         _outstanding[payer][msg.sender] = _clampAdd(outstanding, creditedGross);
         _grant64(_outstanding[payer][msg.sender], msg.sender, payer);
+        _outstandingByContractor[msg.sender] =
+            _clampAdd(_ensure64(_outstandingByContractor[msg.sender]), creditedGross);
+        _grant64(_outstandingByContractor[msg.sender], msg.sender);
         _totalOutstanding = _clampAdd(_totalOutstanding, creditedGross);
         _liquidity = _subFloor(_liquidity, actualNet);
         _accruedFees = _clampAdd(_accruedFees, creditedFee);
@@ -189,13 +198,20 @@ contract AdvancePool is LoBase {
     {
         euint64 runningTotal = _ensure64(IPayrollRouterView(router).runningTotalHandle(payer, msg.sender));
         euint64 outstanding = _ensure64(_outstanding[payer][msg.sender]);
-        (euint64 limitGross, ebool mulOk) = _mulPlainChecked(runningTotal, multiplier);
+        (euint64 limitProduct, ebool mulOk) = _mulPlainChecked(runningTotal, multiplier);
+        // Saturate on multiplier overflow: a huge running total means a
+        // huge limit, still bounded by ceiling and liquidity below.
+        euint64 limitGross = FHE.select(mulOk, limitProduct, FHE.asEuint64(type(uint64).max));
         euint64 headroom = _subFloor(limitGross, outstanding);
-        (euint64 feeProduct, ebool feeOk) = _mulPlainChecked(amount, feeBps);
-        fee = FHE.div(feeProduct, 10000);
+        fee = _bpsOf(amount, feeBps);
         net = FHE.sub(amount, fee);
-        ok = FHE.and(mulOk, FHE.and(feeOk, FHE.le(amount, headroom)));
-        ok = FHE.and(ok, FHE.and(FHE.le(amount, _ceiling), FHE.le(net, _liquidity)));
+        ok = FHE.le(amount, headroom);
+        // Ceiling is per contractor in aggregate across payers, not per
+        // request: outstanding plus this amount must fit under it.
+        euint64 contractorOutstanding = _ensure64(_outstandingByContractor[msg.sender]);
+        (euint64 contractorCandidate, ebool ceilingAddOk) = _addChecked(contractorOutstanding, amount);
+        ok = FHE.and(ok, FHE.and(ceilingAddOk, FHE.le(contractorCandidate, _ceiling)));
+        ok = FHE.and(ok, FHE.le(net, _liquidity));
     }
 
     /// @notice Split a gross payment into repayment and net. Read-only
@@ -216,18 +232,25 @@ contract AdvancePool is LoBase {
 
     /// @notice Apply a repayment that actually moved. Capped at the
     /// outstanding balance. Liquidity grows by the full amount received.
-    function confirmRepay(address payer, address contractor, euint64 repayActual) external onlyRouter {
+    function confirmRepay(address payer, address contractor, euint64 repayActual)
+        external
+        onlyRouter
+        nonReentrant
+    {
         euint64 outstanding = _ensure64(_outstanding[payer][contractor]);
         euint64 applied = _min64(repayActual, outstanding);
         _outstanding[payer][contractor] = FHE.sub(outstanding, applied);
         _grant64(_outstanding[payer][contractor], contractor, payer);
-        _totalOutstanding = FHE.sub(_totalOutstanding, applied);
+        _outstandingByContractor[contractor] =
+            _subFloor(_ensure64(_outstandingByContractor[contractor]), applied);
+        _grant64(_outstandingByContractor[contractor], contractor);
+        _totalOutstanding = _subFloor(_totalOutstanding, applied);
         _liquidity = _clampAdd(_liquidity, repayActual);
         _grantTotals();
         emit RepaymentConfirmed(payer, contractor);
     }
 
-    function closeEpoch() external returns (uint256 epochId) {
+    function closeEpoch() external nonReentrant returns (uint256 epochId) {
         if (msg.sender != owner && msg.sender != keeper) revert NotKeeperOrOwner();
         epochId = currentEpoch++;
         Epoch storage epoch = _epochs[epochId];
@@ -243,6 +266,7 @@ contract AdvancePool is LoBase {
     /// a valid KMS proof over the two snapshot handles, in that order.
     function finalizeEpoch(uint256 epochId, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof)
         external
+        nonReentrant
     {
         Epoch storage epoch = _epochs[epochId];
         if (!epoch.closed) revert EpochNotClosed();
@@ -299,6 +323,10 @@ contract AdvancePool is LoBase {
 
     function outstandingHandle(address payer, address contractor) external view returns (euint64) {
         return _outstanding[payer][contractor];
+    }
+
+    function outstandingByContractorHandle(address contractor) external view returns (euint64) {
+        return _outstandingByContractor[contractor];
     }
 
     function lastAdvanceNetHandle(address contractor) external view returns (euint64) {
