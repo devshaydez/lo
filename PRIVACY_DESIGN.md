@@ -1,6 +1,6 @@
 # Lo privacy design
 
-Status: skeleton, written before the product contracts exist. Rows describe the intended design. Nothing here is a claim about a deployed system yet.
+Status: contracts C1 to C10 exist and are tested in the local FHE mock. Nothing is deployed yet, so rows describe the implemented design, not a live system. Known access limits are in `docs/LIMITS.md`.
 
 ## What stays public by design
 

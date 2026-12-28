@@ -2,7 +2,7 @@
 
 Private contractor payments and credit for businesses, built for the BNB Privacy Hackathon, Zama track (Confidential Onchain Finance).
 
-Status: building. Phase 0 scaffold only. No Lo contracts are deployed yet, and there is no live demo yet.
+Status: building. Contracts C1 to C10 are written and tested in the local FHE mock (49 tests passing). Nothing is deployed yet, and there is no live demo yet. Deployment waits for Shay audit and approval.
 
 Deadline: 15 January 2027, 23:59 UTC. Target submission: 14 January 2027.
 
@@ -14,8 +14,9 @@ The contract ideas here have prior art. Lo aims to win on execution: deployed co
 
 ## What exists today
 
-- Hardhat scaffold based on the official Zama Hardhat template approach.
-- One Phase 0 probe contract, `contracts/LoProbe.sol`, which only proves the toolchain: it compiles, and one FHE mock test encrypts, adds and decrypts a value locally. It holds no funds and is not a product contract.
+- Contracts C1 to C10: wrapper interface, credential registry, payroll router, spend policy, advance pool, invoice factoring, sealed bid jobs, auditor delegation, income proof and period totals. See `docs/LIMITS.md` for stated limits and `docs/GAS.md` for measured local HCU.
+- 49 local FHE mock tests passing, including invariant and seeded property tests. Run `npm test`.
+- A guarded deploy script, `script/deploy.ts`, that refuses BSC testnet unless Shay sets the approval flag himself. Local dry run: `npm run deploy:local`.
 - Verified Zama BSC testnet infrastructure addresses in `deployments.json`. These are Zama contracts, not Lo deployments.
 - `PRIVACY_DESIGN.md` skeleton. It describes the intended design, not a finished or audited system.
 

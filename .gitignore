@@ -8,3 +8,4 @@ cache/
 dist/
 coverage/
 *.tsbuildinfo
+deployments.local.json
