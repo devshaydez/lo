@@ -6,10 +6,13 @@ export default defineConfig({
   plugins: [hardhatToolboxViemPlugin, fhevmPlugin],
   solidity: {
     profiles: {
-      default: { version: '0.8.27' },
+      default: {
+        version: '0.8.27',
+        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun' },
+      },
       production: {
         version: '0.8.27',
-        settings: { optimizer: { enabled: true, runs: 200 } },
+        settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun' },
       },
     },
   },

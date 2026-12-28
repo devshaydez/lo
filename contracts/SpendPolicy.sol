@@ -225,10 +225,14 @@ contract SpendPolicy is LoBase {
         onlyRouter
         returns (ebool ok)
     {
-        Policy storage policy = _policies[payer];
         _rollWindow(payer);
         _rollAgentDay(payer, spender);
+        ok = FHE.and(_policyOk(payer, amount), FHE.and(_credentialOk(payer, approved, tier), _agentOk(payer, spender, amount)));
+        FHE.allowTransient(ok, msg.sender);
+    }
 
+    function _policyOk(address payer, euint64 amount) internal returns (ebool) {
+        Policy storage policy = _policies[payer];
         euint64 spent = _ensure64(policy.spentInWindow);
         (euint64 candidate, ebool addOk) = _addChecked(spent, amount);
         ebool wraparoundOk = FHE.ge(candidate, spent);
@@ -239,27 +243,23 @@ contract SpendPolicy is LoBase {
             FHE.le(candidate, snapshot),
             FHE.ge(_subFloor(snapshot, candidate), _ensure64(policy.reserveFloor))
         );
-        ebool credentialOk = FHE.or(
-            FHE.not(_ensureBool(policy.requireCredential)),
-            FHE.and(approved, FHE.ge(FHE.asEuint64(tier), FHE.asEuint64(_ensure8(policy.requiredTier))))
-        );
+        return FHE.and(addOk, FHE.and(wraparoundOk, FHE.and(perPaymentOk, FHE.and(windowOk, reserveOk))));
+    }
 
+    function _credentialOk(address payer, ebool approved, euint8 tier) internal returns (ebool) {
+        Policy storage policy = _policies[payer];
+        ebool tierOk = FHE.ge(FHE.asEuint64(tier), FHE.asEuint64(_ensure8(policy.requiredTier)));
+        return FHE.or(FHE.not(_ensureBool(policy.requireCredential)), FHE.and(approved, tierOk));
+    }
+
+    function _agentOk(address payer, address spender, euint64 amount) internal returns (ebool) {
         AgentAccount storage account = _agents[payer][spender];
         euint64 agentSpent = _ensure64(account.spentToday);
         (euint64 agentCandidate, ebool agentAddOk) = _addChecked(agentSpent, amount);
-        ebool agentOk = FHE.and(
+        return FHE.and(
             FHE.le(amount, _ensure64(account.perTxCap)),
             FHE.and(FHE.le(agentCandidate, _ensure64(account.dailyCap)), agentAddOk)
         );
-
-        ok = FHE.and(
-            addOk,
-            FHE.and(
-                wraparoundOk,
-                FHE.and(perPaymentOk, FHE.and(windowOk, FHE.and(reserveOk, FHE.and(credentialOk, agentOk))))
-            )
-        );
-        FHE.allowTransient(ok, msg.sender);
     }
 
     /// @notice Record what actually moved after the token transfer. The
