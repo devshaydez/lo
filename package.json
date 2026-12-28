@@ -22,7 +22,9 @@
     "test:app": "npm --prefix app run test",
     "test:keeper": "npm --prefix keeper run test",
     "build:app": "npm --prefix app run build",
-    "build:keeper": "npm --prefix keeper run build"
+    "build:keeper": "npm --prefix keeper run build",
+    "check-links": "node script/check-links.mjs",
+    "test:all": "npm test && npm run test:audit-cli && npm run test:app && npm run test:keeper"
   },
   "dependencies": {
     "@fhevm/solidity": "^0.14.9",

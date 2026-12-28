@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+            keeper/package-lock.json
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install app dependencies
+        run: npm --prefix app ci
+      - name: Install keeper dependencies
+        run: npm --prefix keeper ci
+      - name: Compile contracts
+        run: npm run compile
+      - name: Contract tests (local FHE mock)
+        run: npm test
+      - name: Audit and verify CLI tests
+        run: npm run test:audit-cli
+      - name: App tests
+        run: npm run test:app
+      - name: App build (no env, honest unavailable states)
+        run: npm run build:app
+      - name: Keeper build and tests
+        run: |
+          npm run build:keeper
+          npm run test:keeper
+      - name: Markdown link check
+        run: npm run check-links
+      - name: Verify CLI pre-deployment state
+        run: npm run verify
