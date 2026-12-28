@@ -1,0 +1,191 @@
+// Real chain client with viem. Only constructed after the chain gate in
+// config.ts passes. The keeper wallet holds only gas money. Public
+// decryption uses @fhevm/sdk decryptPublicValuesWithSignatures and passes
+// the proof straight into finalize calls. Cleartext totals are public by
+// design at that point and are never logged here.
+import {
+  createPublicClient,
+  createWalletClient,
+  http,
+  parseAbi,
+  type PublicClient,
+  type WalletClient,
+} from "viem";
+import { bscTestnet } from "viem/chains";
+import { privateKeyToAccount } from "viem/accounts";
+import type { KeeperConfig } from "./config.js";
+import type { ChainClient, PublicDecryption, ScheduleInfo } from "./keeper.js";
+
+const routerAbi = parseAbi([
+  "function scheduleInfo(uint256 scheduleId) view returns (address payer, address contractor, uint64 interval, uint64 nextDue, uint32 executionsLeft, bool cancelled, bool exists)",
+  "function executeScheduled(uint256 scheduleId) returns (uint256 paymentId)",
+]);
+const tokenAbi = parseAbi([
+  "function isOperator(address holder, address spender) view returns (bool)",
+]);
+const periodAbi = parseAbi([
+  "function currentPeriodOf(address payer) view returns (uint256)",
+  "function periodInfo(address payer, uint256 periodId) view returns (bool closed, bool finalized, uint64 publicTotal)",
+  "function totalHandle(address payer, uint256 periodId) view returns (bytes32)",
+  "function closePeriod(address payer) returns (uint256 periodId)",
+  "function finalizePeriod(address payer, uint256 periodId, bytes abiEncodedCleartexts, bytes decryptionProof)",
+]);
+const poolAbi = parseAbi([
+  "function epochInfo(uint256 epochId) view returns (bool closed, bool finalized, bool solvent, uint64 outstanding, uint64 deposited)",
+  "function epochHandles(uint256 epochId) view returns (bytes32 outstanding, bytes32 deposited)",
+  "function closeEpoch() returns (uint256 epochId)",
+  "function finalizeEpoch(uint256 epochId, bytes abiEncodedCleartexts, bytes decryptionProof)",
+]);
+
+function need(value: string | null, name: string): `0x${string}` {
+  if (!value) throw new Error(`${name} is not configured for the keeper.`);
+  return value as `0x${string}`;
+}
+
+export class ViemChainClient implements ChainClient {
+  private publicClient: PublicClient;
+  private walletClient: WalletClient;
+
+  constructor(private config: KeeperConfig, privateKey: string) {
+    const transport = http(config.rpcUrl ?? undefined);
+    this.publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
+    this.walletClient = createWalletClient({
+      account: privateKeyToAccount(privateKey as `0x${string}`),
+      chain: bscTestnet,
+      transport,
+    }) as WalletClient;
+  }
+
+  async chainId(): Promise<number> {
+    return this.publicClient.getChainId();
+  }
+  async nowSeconds(): Promise<number> {
+    const block = await this.publicClient.getBlock();
+    return Number(block.timestamp);
+  }
+  async scheduleInfo(scheduleId: bigint): Promise<ScheduleInfo> {
+    const result: any = await this.publicClient.readContract({
+      address: need(this.config.contracts.payrollRouter, "LO_PAYROLL_ROUTER"),
+      abi: routerAbi,
+      functionName: "scheduleInfo",
+      args: [scheduleId],
+    });
+    return {
+      payer: result[0],
+      contractor: result[1],
+      interval: result[2],
+      nextDue: result[3],
+      executionsLeft: Number(result[4]),
+      cancelled: result[5],
+      exists: result[6],
+    };
+  }
+  async isOperator(holder: string, spender: string): Promise<boolean> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.token, "LO_TOKEN"),
+      abi: tokenAbi,
+      functionName: "isOperator",
+      args: [holder as `0x${string}`, spender as `0x${string}`],
+    }) as Promise<boolean>;
+  }
+  private async write(address: string | null, name: string, abi: never, functionName: string, args: unknown[]): Promise<string> {
+    const hash = await this.walletClient.writeContract({
+      address: need(address, name),
+      abi,
+      functionName,
+      args,
+      account: this.walletClient.account!,
+      chain: bscTestnet,
+    } as never);
+    await this.publicClient.waitForTransactionReceipt({ hash });
+    return hash;
+  }
+  executeScheduled(scheduleId: bigint): Promise<string> {
+    return this.write(this.config.contracts.payrollRouter, "LO_PAYROLL_ROUTER", routerAbi as never, "executeScheduled", [scheduleId]);
+  }
+  async currentPeriodOf(payer: string): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      abi: periodAbi,
+      functionName: "currentPeriodOf",
+      args: [payer as `0x${string}`],
+    }) as Promise<bigint>;
+  }
+  async periodInfo(payer: string, periodId: bigint): Promise<{ closed: boolean; finalized: boolean }> {
+    const result: any = await this.publicClient.readContract({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      abi: periodAbi,
+      functionName: "periodInfo",
+      args: [payer as `0x${string}`, periodId],
+    });
+    return { closed: result[0], finalized: result[1] };
+  }
+  async periodTotalHandle(payer: string, periodId: bigint): Promise<string> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      abi: periodAbi,
+      functionName: "totalHandle",
+      args: [payer as `0x${string}`, periodId],
+    }) as Promise<string>;
+  }
+  closePeriod(payer: string): Promise<string> {
+    return this.write(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS", periodAbi as never, "closePeriod", [payer]);
+  }
+  finalizePeriod(payer: string, periodId: bigint, d: PublicDecryption): Promise<string> {
+    return this.write(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS", periodAbi as never, "finalizePeriod", [
+      payer, periodId, d.abiEncodedCleartexts, d.decryptionProof,
+    ]);
+  }
+  async epochInfo(epochId: bigint): Promise<{ closed: boolean; finalized: boolean }> {
+    const result: any = await this.publicClient.readContract({
+      address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
+      abi: poolAbi,
+      functionName: "epochInfo",
+      args: [epochId],
+    });
+    return { closed: result[0], finalized: result[1] };
+  }
+  async epochHandles(epochId: bigint): Promise<[string, string]> {
+    const result: any = await this.publicClient.readContract({
+      address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
+      abi: poolAbi,
+      functionName: "epochHandles",
+      args: [epochId],
+    });
+    return [result[0], result[1]];
+  }
+  closeEpoch(): Promise<string> {
+    return this.write(this.config.contracts.advancePool, "LO_ADVANCE_POOL", poolAbi as never, "closeEpoch", []);
+  }
+  finalizeEpoch(epochId: bigint, d: PublicDecryption): Promise<string> {
+    return this.write(this.config.contracts.advancePool, "LO_ADVANCE_POOL", poolAbi as never, "finalizeEpoch", [
+      epochId, d.abiEncodedCleartexts, d.decryptionProof,
+    ]);
+  }
+  async publicDecrypt(handles: string[]): Promise<PublicDecryption | null> {
+    try {
+      const [{ createFhevmClient }, { bscTestnet: fhevmBscTestnet }] = await Promise.all([
+        import("@fhevm/sdk/viem"),
+        import("@fhevm/sdk/chains"),
+      ]);
+      const client: any = createFhevmClient({
+        publicClient: this.publicClient,
+        chain: fhevmBscTestnet,
+      });
+      const result = await client.decryptPublicValuesWithSignatures({
+        encryptedValues: handles,
+      });
+      const args = result.checkSignaturesArgs;
+      if (!args?.abiEncodedCleartexts || !args?.decryptionProof) return null;
+      return {
+        abiEncodedCleartexts: args.abiEncodedCleartexts,
+        decryptionProof: args.decryptionProof,
+      };
+    } catch {
+      // Not ready yet, or relayer unavailable. Caller waits and retries on
+      // the next pass. The error detail may carry handles only, still not
+      // logged with amounts.
+      return null;
+    }
+  }
+}
