@@ -221,7 +221,7 @@ contract AdvancePool is LoBase {
         euint64 applied = _min64(repayActual, outstanding);
         _outstanding[payer][contractor] = FHE.sub(outstanding, applied);
         _grant64(_outstanding[payer][contractor], contractor, payer);
-        _totalOutstanding = _subFloor(_totalOutstanding, applied);
+        _totalOutstanding = FHE.sub(_totalOutstanding, applied);
         _liquidity = _clampAdd(_liquidity, repayActual);
         _grantTotals();
         emit RepaymentConfirmed(payer, contractor);

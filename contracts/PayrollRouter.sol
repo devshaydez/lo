@@ -29,9 +29,12 @@ import {IAdvancePool, IInvoiceFactoring, IPeriodTotals} from "./interfaces/ILo.s
 /// pool and income proof contracts, and the payer registered
 /// AuditorAccess contract when one is set.
 contract PayrollRouter is LoBase {
-    /// @notice Measured safe batch size. Set from local HCU measurement in
-    /// docs/gas-local.json. Batches above this revert in plaintext.
-    uint256 public constant MAX_BATCH = 10;
+    /// @notice Measured safe batch size in the local FHE mock with the
+    /// advance pool wired: batch of 3 used 14,157,870 global HCU and
+    /// 4,571,032 max depth, batch of 4 exceeded the HCU depth limit.
+    /// See docs/gas-local.json. Batches above this revert in plaintext.
+    /// Larger payrolls run as several batches.
+    uint256 public constant MAX_BATCH = 3;
 
     address public token;
     CredentialRegistry public registry;
@@ -165,9 +168,12 @@ contract PayrollRouter is LoBase {
         paymentId = _pay(payer, msg.sender, contractor, amount);
     }
 
-    /// @notice Batch payment. One input proof covers every amount. Each
-    /// item is evaluated, transferred and recorded in sequence so window
-    /// and agent budgets see earlier items in the same batch.
+    /// @notice Batch payment. One input proof covers every amount.
+    /// Cumulative limits are evaluated once on the batch total and spend
+    /// is recorded once, which keeps HCU depth from growing with
+    /// sequential budget updates. Per-item caps and credentials are
+    /// evaluated per item. If the batch total breaches a cumulative
+    /// limit, every item clamps to zero.
     function payBatch(address[] calldata contractors, externalEuint64[] calldata amountInputs, bytes calldata inputProof)
         external
         returns (uint256 firstPaymentId)
@@ -175,11 +181,48 @@ contract PayrollRouter is LoBase {
         if (contractors.length != amountInputs.length) revert BatchLengthMismatch();
         if (contractors.length == 0 || contractors.length > MAX_BATCH) revert BatchTooLarge();
         firstPaymentId = nextPaymentId;
+
+        euint64[] memory amounts = new euint64[](contractors.length);
+        euint64 total = _zero64();
+        ebool totalOk = FHE.asEbool(true);
         for (uint256 i = 0; i < contractors.length; i++) {
-            euint64 amount = FHE.fromExternal(amountInputs[i], inputProof);
-            _pay(msg.sender, msg.sender, contractors[i], amount);
+            amounts[i] = FHE.fromExternal(amountInputs[i], inputProof);
+            (euint64 sum, ebool addOk) = _addChecked(total, amounts[i]);
+            total = sum;
+            totalOk = FHE.and(totalOk, addOk);
+        }
+        FHE.allowTransient(total, address(policy));
+        ebool cumulativeOk = FHE.and(totalOk, policy.evaluateCumulative(msg.sender, msg.sender, total));
+
+        euint64 actualBatchTotal = _zero64();
+        for (uint256 i = 0; i < contractors.length; i++) {
+            euint64 gross = _clampedBatchItem(contractors[i], amounts[i], cumulativeOk);
+            euint64 actual = _moveWithWaterfall(msg.sender, contractors[i], gross);
+            _recordRunningTotal(msg.sender, contractors[i], actual);
+            actualBatchTotal = _clampAdd(actualBatchTotal, actual);
+        }
+        FHE.allowThis(actualBatchTotal);
+        FHE.allowTransient(actualBatchTotal, address(policy));
+        policy.recordSpend(msg.sender, msg.sender, actualBatchTotal);
+        if (periodTotals != address(0)) {
+            FHE.allowTransient(actualBatchTotal, periodTotals);
+            IPeriodTotals(periodTotals).record(msg.sender, actualBatchTotal);
         }
         emit BatchPayment(firstPaymentId, msg.sender, contractors.length);
+    }
+
+    function _clampedBatchItem(address contractor, euint64 amount, ebool cumulativeOk)
+        internal
+        returns (euint64 gross)
+    {
+        ebool approved = registry.approvedHandleFor(contractor);
+        euint8 tier = registry.tierHandleFor(contractor);
+        FHE.allowTransient(amount, address(policy));
+        FHE.allowTransient(approved, address(policy));
+        FHE.allowTransient(tier, address(policy));
+        ebool itemOk = policy.evaluateItem(msg.sender, msg.sender, amount, approved, tier);
+        gross = FHE.select(FHE.and(cumulativeOk, itemOk), amount, _zero64());
+        FHE.allowThis(gross);
     }
 
     /// @notice Create a standing payment. The encrypted amount is stored
@@ -338,18 +381,24 @@ contract PayrollRouter is LoBase {
         internal
         returns (uint256 paymentId)
     {
-        euint64 total = _clampAdd(_ensure64(_runningTotals[payer][contractor]), actualTotal);
-        _runningTotals[payer][contractor] = total;
-        _grantRunningTotal(payer, contractor, total);
-        _lastPayments[payer][contractor] = actualTotal;
-        _grant64(actualTotal, payer, contractor);
-
+        paymentId = _recordRunningTotal(payer, contractor, actualTotal);
         FHE.allowTransient(actualTotal, address(policy));
         policy.recordSpend(payer, spender, actualTotal);
         if (periodTotals != address(0)) {
             FHE.allowTransient(actualTotal, periodTotals);
             IPeriodTotals(periodTotals).record(payer, actualTotal);
         }
+    }
+
+    function _recordRunningTotal(address payer, address contractor, euint64 actualTotal)
+        internal
+        returns (uint256 paymentId)
+    {
+        euint64 total = _clampAdd(_ensure64(_runningTotals[payer][contractor]), actualTotal);
+        _runningTotals[payer][contractor] = total;
+        _grantRunningTotal(payer, contractor, total);
+        _lastPayments[payer][contractor] = actualTotal;
+        _grant64(actualTotal, payer, contractor);
         paymentId = nextPaymentId++;
         emit Payment(paymentId, payer, contractor);
     }

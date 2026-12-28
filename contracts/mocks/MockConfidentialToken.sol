@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {FHE, ebool, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {LoBase} from "../lib/LoBase.sol";
 import {IERC7984Wrapper} from "../LoToken.sol";
 import {MockUSD} from "./MockUSD.sol";
@@ -161,12 +161,13 @@ contract MockConfidentialToken is LoBase, IERC7984Wrapper {
     function _transfer(address from, address to, euint64 amount) internal returns (euint64 transferred) {
         euint64 fromBalance = _ensure64(_balances[from]);
         euint64 toBalance = _ensure64(_balances[to]);
-        ebool canTransfer = FHE.le(amount, fromBalance);
-        euint64 candidate = FHE.select(canTransfer, amount, _zero64());
-        (euint64 newToBalance, ebool addOk) = _addChecked(toBalance, candidate);
-        transferred = FHE.select(addOk, candidate, _zero64());
+        // Clamp to zero above the sender balance, like ERC-7984. The
+        // recipient add cannot overflow while total supply stays within
+        // euint64, which wrap enforces with a clamped mint. This mirrors
+        // the deployed wrapper shape and keeps HCU depth low.
+        transferred = FHE.select(FHE.le(amount, fromBalance), amount, _zero64());
         _balances[from] = FHE.sub(fromBalance, transferred);
-        _balances[to] = FHE.select(addOk, newToBalance, toBalance);
+        _balances[to] = FHE.add(toBalance, transferred);
         _grant64(_balances[from], from);
         _grant64(_balances[to], to);
         FHE.allowThis(transferred);

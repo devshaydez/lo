@@ -87,7 +87,7 @@ abstract contract LoBase is ZamaBscConfig {
     /// modulo 2^64, detected by the candidate being smaller than an operand.
     function _addChecked(euint64 a, euint64 b) internal returns (euint64 sum, ebool ok) {
         sum = FHE.add(a, b);
-        ok = FHE.and(FHE.ge(sum, a), FHE.ge(sum, b));
+        ok = FHE.ge(sum, a);
     }
 
     /// @notice Add that keeps the old value on overflow instead of wrapping.

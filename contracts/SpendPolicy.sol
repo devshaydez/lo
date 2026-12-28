@@ -227,39 +227,75 @@ contract SpendPolicy is LoBase {
     {
         _rollWindow(payer);
         _rollAgentDay(payer, spender);
-        ok = FHE.and(_policyOk(payer, amount), FHE.and(_credentialOk(payer, approved, tier), _agentOk(payer, spender, amount)));
+        ok = FHE.and(_cumulativeOk(payer, spender, amount), _itemOk(payer, spender, amount, approved, tier));
         FHE.allowTransient(ok, msg.sender);
     }
 
-    function _policyOk(address payer, euint64 amount) internal returns (ebool) {
+    /// @notice Cumulative limits for a batch total: window cap, reserve
+    /// floor and agent daily cap, evaluated once for the whole batch so
+    /// batch depth does not grow with sequential spent updates. A batch
+    /// is evaluated as a whole: if the batch total breaches a cumulative
+    /// limit, every item clamps.
+    function evaluateCumulative(address payer, address spender, euint64 totalAmount)
+        external
+        onlyRouter
+        returns (ebool ok)
+    {
+        _rollWindow(payer);
+        _rollAgentDay(payer, spender);
+        ok = _cumulativeOk(payer, spender, totalAmount);
+        FHE.allowTransient(ok, msg.sender);
+    }
+
+    /// @notice Per-item limits for one batch item: per-payment cap,
+    /// credential and agent per-transaction cap.
+    function evaluateItem(address payer, address spender, euint64 amount, ebool approved, euint8 tier)
+        external
+        onlyRouter
+        returns (ebool ok)
+    {
+        ok = _itemOk(payer, spender, amount, approved, tier);
+        FHE.allowTransient(ok, msg.sender);
+    }
+
+    function _cumulativeOk(address payer, address spender, euint64 amount) internal returns (ebool) {
         Policy storage policy = _policies[payer];
         euint64 spent = _ensure64(policy.spentInWindow);
         (euint64 candidate, ebool addOk) = _addChecked(spent, amount);
-        ebool wraparoundOk = FHE.ge(candidate, spent);
-        ebool perPaymentOk = FHE.le(amount, _ensure64(policy.perPaymentCap));
+        // addOk is the wraparound guard: candidate >= spent exactly when
+        // the addition did not wrap modulo 2^64.
         ebool windowOk = FHE.le(candidate, _ensure64(policy.windowCap));
-        euint64 snapshot = _ensure64(policy.treasurySnapshot);
-        ebool reserveOk = FHE.and(
-            FHE.le(candidate, snapshot),
-            FHE.ge(_subFloor(snapshot, candidate), _ensure64(policy.reserveFloor))
-        );
-        return FHE.and(addOk, FHE.and(wraparoundOk, FHE.and(perPaymentOk, FHE.and(windowOk, reserveOk))));
+        (euint64 candidatePlusFloor, ebool floorAddOk) =
+            _addChecked(candidate, _ensure64(policy.reserveFloor));
+        ebool reserveOk = FHE.and(floorAddOk, FHE.le(candidatePlusFloor, _ensure64(policy.treasurySnapshot)));
+        ebool ok = FHE.and(addOk, FHE.and(windowOk, reserveOk));
+        if (spender != payer) {
+            AgentAccount storage account = _agents[payer][spender];
+            euint64 agentSpent = _ensure64(account.spentToday);
+            (euint64 agentCandidate, ebool agentAddOk) = _addChecked(agentSpent, amount);
+            ok = FHE.and(
+                ok,
+                FHE.and(FHE.le(agentCandidate, _ensure64(account.dailyCap)), agentAddOk)
+            );
+        }
+        return ok;
     }
 
-    function _credentialOk(address payer, ebool approved, euint8 tier) internal returns (ebool) {
+    function _itemOk(address payer, address spender, euint64 amount, ebool approved, euint8 tier)
+        internal
+        returns (ebool)
+    {
         Policy storage policy = _policies[payer];
-        ebool tierOk = FHE.ge(FHE.asEuint64(tier), FHE.asEuint64(_ensure8(policy.requiredTier)));
-        return FHE.or(FHE.not(_ensureBool(policy.requireCredential)), FHE.and(approved, tierOk));
-    }
-
-    function _agentOk(address payer, address spender, euint64 amount) internal returns (ebool) {
-        AgentAccount storage account = _agents[payer][spender];
-        euint64 agentSpent = _ensure64(account.spentToday);
-        (euint64 agentCandidate, ebool agentAddOk) = _addChecked(agentSpent, amount);
-        return FHE.and(
-            FHE.le(amount, _ensure64(account.perTxCap)),
-            FHE.and(FHE.le(agentCandidate, _ensure64(account.dailyCap)), agentAddOk)
-        );
+        ebool perPaymentOk = FHE.le(amount, _ensure64(policy.perPaymentCap));
+        ebool tierOk = FHE.ge(tier, _ensure8(policy.requiredTier));
+        ebool credentialOk =
+            FHE.or(FHE.not(_ensureBool(policy.requireCredential)), FHE.and(approved, tierOk));
+        ebool ok = FHE.and(perPaymentOk, credentialOk);
+        if (spender != payer) {
+            AgentAccount storage account = _agents[payer][spender];
+            ok = FHE.and(ok, FHE.le(amount, _ensure64(account.perTxCap)));
+        }
+        return ok;
     }
 
     /// @notice Record what actually moved after the token transfer. The
@@ -272,7 +308,7 @@ contract SpendPolicy is LoBase {
             _grant64(policy.spentInWindow, payer, auditorAccessOf[payer]);
         }
         AgentAccount storage account = _agents[payer][spender];
-        if (account.exists) {
+        if (spender != payer && account.exists) {
             account.spentToday = _clampAdd(_ensure64(account.spentToday), actual);
             _grant64(account.spentToday, payer, spender);
         }

@@ -181,7 +181,7 @@ contract InvoiceFactoring is LoBase {
         residualActual = LoToken.transfer(token, invoice.contractor, residual);
         invoice.advanceOutstanding = FHE.sub(outstanding, kept);
         _grant64(invoice.advanceOutstanding, invoice.contractor, invoice.payer);
-        _totalOutstanding = _subFloor(_totalOutstanding, kept);
+        _totalOutstanding = FHE.sub(_totalOutstanding, kept);
         // Liquidity grows by what stayed here: the kept share plus any
         // residual that could not move.
         _liquidity = _clampAdd(_liquidity, FHE.sub(paid, residualActual));
