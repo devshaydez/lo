@@ -1,39 +1,77 @@
 # Lo privacy design
 
-Status: contracts C1 to C10 exist and are tested in the local FHE mock. Nothing is deployed yet, so rows describe the implemented design, not a live system. Known access limits are in `docs/LIMITS.md`.
+Status: contracts C1 to C10 are built and tested in the local FHE mock, and the Phase 7 self-audit fixes are in. Nothing is deployed yet, so this document describes the implemented design, not a live system. Rows are checked against the contract code in docs/AUDIT.md. Known access limits are in docs/LIMITS.md and measured observer leakage is in docs/LEAK_AUDIT.md.
 
-## What stays public by design
+Plain statement first: Zama FHE encrypts values. It does not hide addresses. Anyone watching the chain sees which addresses transacted, when, how often, and which Lo contract they used. Amounts, balances, caps and quotes stay encrypted.
 
-Addresses, timing, the existence of a payment, and the token contract are public. Zama's protocol does not hide addresses.
+## Public by design
+
+- Addresses of every payer, contractor, issuer, lender, accountant, verifier, bidder and keeper.
+- Timing and existence of every payment, advance, deposit, withdrawal, credential issue and revoke, schedule, invoice, bid, delegation and proof.
+- The token contract and every Lo contract address.
+- Workflow status: invoice status and due date, job deadline and bid count, schedule interval and executions left, delegation expiry, income proof label and expiry, policy window timing.
+- The winning bidder identity at award, so the payer can hire them.
+- Finalized period totals and pool epoch totals, once the payer or pool chose to close them. Permanent.
+- Batch size, up to 2 per transaction, and the count of payments in a batch.
+- Encrypted handle values in storage and in token transfer events. Handles are opaque 32 byte values. Seeing a handle is not decrypting it, decryption needs an ACL grant.
 
 ## Data table
 
 | Data | Where stored | Encrypted or public | Who can decrypt | For how long | How access is revoked |
 |---|---|---|---|---|---|
-| Payment amount | Payroll router and token | Encrypted | Payer and contractor | Until access is changed | ACL grants are per handle; new handles get new grants |
-| Contractor balance | Confidential token | Encrypted | Contractor | While they hold the account | Not applicable to own balance |
-| Running total per payer and contractor | Payroll router | Encrypted | Payer and contractor | While the relationship exists | New handles stop being granted |
-| Spend caps and reserve floor | Spend policy | Encrypted | Payer | While the policy is active | Owner replaces the policy values |
-| Vendor approval flag and tier | Credential registry | Encrypted | Issuer and subject | Until revoked | Issuer calls revoke |
-| Advance limit inputs and outstanding | Advance pool and router | Encrypted | Contractor, and payer for own contractors | While an advance is open | Repayment closes the position |
-| Lender position | Advance pool | Encrypted | Lender | While deposited | Withdrawal closes the position |
-| Invoice face value | Invoice factoring | Encrypted | Contractor and payer | Until settled | Settlement closes the invoice |
-| Sealed bids | Sealed bid jobs | Encrypted | Bidder for own bid; winning quote to payer and winner | Until award | Losing bids are never granted to the payer |
-| Accountant view | Delegation on the ACL | Encrypted data, delegated read | Accountant, scoped per contract | Until the expiry the owner chose | Owner revokes the delegation |
-| Income proof result | Income proof | Encrypted yes or no | Named verifier only | Until expiry | Contractor revokes |
-| Period total paid | Period totals | Public after close | Anyone | Permanent once published | Cannot be unpublished; line items stay encrypted |
-| Pool totals and solvency flag | Advance pool | Public after epoch close | Anyone | Permanent once published | Cannot be unpublished; positions stay encrypted |
-| Addresses, timing, payment existence | Chain | Public | Anyone | Permanent | Cannot be revoked |
+| Payment amount | Payroll router last payment handle and token balances | Encrypted | Payer and contractor | Until superseded by the next payment handle | New payments write new handles. Saved old handles still decrypt old values |
+| Contractor and payer token balance | Confidential token wrapper | Encrypted | The holder only | While the account holds funds | Not applicable to own balance |
+| Running total per payer and contractor | Payroll router | Encrypted | Payer, contractor, wired advance pool, wired income proof contract, payer registered AuditorAccess | While the relationship exists | Rewiring stops new grants. Saved handles still decrypt old totals |
+| Scheduled payment amount | Payroll router | Encrypted | Payer and contractor | Until the schedule ends | Cancel stops execution. The amount handle stays decryptable by both |
+| Per payment cap, window cap, spent in window, reserve floor, treasury snapshot, credential requirement, required tier | Spend policy | Encrypted | Payer and payer registered AuditorAccess | While the policy exists | Payer replaces values. Spent in window resets when the window rolls |
+| Agent daily cap, per transaction cap, spent today | Spend policy | Encrypted | Payer and the agent | While the agent is registered | Payer revokes the agent, caps go to zero and the agent is deregistered |
+| Vendor approved flag and tier | Credential registry | Encrypted | Issuer and subject | Until revoked or replaced by the same issuer | Issuer or owner revokes, stored handle becomes encrypted false. Saved old handles still decrypt the old value |
+| Advance outstanding per payer and contractor, and aggregate per contractor | Advance pool | Encrypted | Contractor and payer for the pair handle, contractor for the aggregate | While an advance is open | Repayment reduces it. Handles update on every change |
+| Last advance net received | Advance pool | Encrypted | Contractor | Until the next advance | Superseded by the next advance handle |
+| Advance ceiling | Advance pool | Encrypted | Owner | Until the owner replaces it | Owner sets a new ceiling |
+| Pool liquidity, total deposited, total outstanding, accrued fees | Advance pool | Encrypted, totals public after epoch finalize | Owner before finalize, anyone for finalized epoch totals | Epoch totals permanent once finalized | Cannot unpublish a finalized epoch. Live handles keep updating |
+| Lender position in pool and in factoring | Advance pool, invoice factoring | Encrypted | The lender only | While deposited | Withdrawal reduces it |
+| Invoice face value and advance outstanding | Invoice factoring | Encrypted | Contractor and payer | Until settled and closed | Settlement reduces outstanding. Face handle stays decryptable by both |
+| Invoice acceptance, settlement started, close approvals, status, due date | Invoice factoring | Public | Anyone | Permanent | Not revocable. This is workflow state, not an amount |
+| Sealed bid reserve ceiling | Sealed bid jobs | Encrypted | Payer | While the job exists | Not revocable after posting |
+| Sealed bid quotes | Sealed bid jobs | Encrypted | Each bidder for their own quote only | While the job exists | Losing bids are never granted to the payer or anyone else |
+| Winning quote | Sealed bid jobs | Encrypted | Payer from evaluation, winner from award finalization | While the job exists | Not revocable once granted |
+| Winning bidder identity | Sealed bid jobs | Encrypted until award, public after | Anyone after award finalization | Permanent after award | Cannot be unpublished |
+| Accountant book view | ACL delegation through one AuditorAccess per payer | Encrypted data, delegated read | Accountant, scoped per Lo contract, only handles granted to that payer AuditorAccess | Until the expiry the payer chose | Payer revokes, or expiry passes. ACL enforces both, including handles already seen |
+| Income proof yes or no | Income proof | Encrypted | Named verifier only. The contractor is not granted the result | Validity until expiry or revocation | Contractor revokes validity. A saved handle can still be decrypted, so verifiers must check isValid |
+| Income proof threshold | Income proof computation only, not stored | Encrypted input | Nobody after creation | Not stored | Not applicable |
+| Period total paid | Period totals | Encrypted until close, public after finalize | Payer and payer AuditorAccess before close, anyone after finalize | Permanent once finalized | Cannot be unpublished. Line items stay encrypted |
+| Invite email, role, expiry, bound wallet | App server invite store | Server side plaintext, token stored as hash only | Server operator | Until bound, expired or revoked | Invite expiry and one-time token. No amounts are stored server side |
+| Keeper schedule ids, operator expiry, job keys | Keeper config and state file | Server side plaintext | Keeper operator | While configured | Kill switch, config removal. No amounts or keys beyond the keeper gas wallet |
+| Addresses, timing, payment existence, token contract | Chain | Public | Anyone | Permanent | Cannot be revoked |
 
-## Known leaks and limits
+## Who sees what, in one pass
 
-- Payment frequency is visible. Mitigation: none claimed. It is listed in the leak audit.
-- Correlation by timing between a payment and an advance or repayment may be visible. Accepted limit, measured in the leak audit.
-- Gas differences between branches may leak information. Contracts use clamping instead of reverting so success and failure look alike as far as FHE allows. The leak audit checks gas shape.
-- Pool public totals reveal aggregate size. That is by design for solvency checks.
-- A clamped advance looks the same on chain as a normal one, but the borrower can tell after decrypting their own result. That is expected.
-- The advance is only safe if the payer actually pays through Lo.
+- The payer sees their own treasury, policy, payments, running totals and pool exposure to their contractors. They do not see contractor balances or lender positions.
+- The contractor sees their balance, running totals, advances, invoices and own bids. They do not see payer caps or the advance ceiling.
+- The issuer sees credentials it issued. It does not see payments.
+- The lender sees their own position and the public solvency totals. They do not see any borrower, payment or advance figure.
+- The accountant sees the delegated books until expiry. They cannot move funds.
+- The verifier sees one yes or no. They do not see the amount or the threshold.
+- The keeper sees schedule ids, timing and public totals. It decrypts nothing.
+- The public sees addresses, timing, existence, workflow status and finalized totals.
+
+## Known leaks and mitigation or accepted limit
+
+- Payment frequency and counterparty graph are visible. Mitigation: none claimed. Listed in the leak audit as public by design.
+- Correlation by timing between a payment, an advance request and later payments may be visible. AdvanceRequested is public with payer and contractor indexed, so borrowing existence and timing are visible. RepaymentConfirmed fires on every payment while the pool is wired, including payments with no advance, so it does not mark which payment repaid. The split stays encrypted.
+- Gas differences between branches. Contracts clamp instead of reverting so success and failure have the same events and writes as far as FHE allows. The local mock leak audit still flags two rows as LEAKS: a clamped payment used about 3.1 percent less gas than the normal range, and an approved credential issue used about 6.2 percent more gas than a not approved issue in one pair. Both stay flagged until repeated testnet samples after deployment prove otherwise. Mock gas includes cleartext FHE host execution, so testnet shape may differ.
+- Log count differences. A payment that moves funds emits more token and ACL logs than a clamped zero payment in the mock run. Event shape matches, log count does not always. This is part of the clamped LEAKS row.
+- Pool public totals reveal aggregate size after epoch finalization. That is by design for solvency checks. Per lender and per borrower figures stay encrypted.
+- Period totals reveal one payer aggregate per closed period. Closing is the payer choice, or the keeper with payer opt-in. Line items stay encrypted.
+- A clamped advance looks the same on chain as a normal one, but the borrower can tell after decrypting their own result. That is expected. The same holds for clamped payments, withdrawals and invoice advances.
+- Credential issuance and revocation are public events with subject and issuer indexed. The approved flag and tier stay encrypted, but the existence of a credential relationship is visible.
+- Agent registration links payer and agent addresses publicly. Caps stay encrypted.
+- Delegation links payer AuditorAccess, accountant and contract publicly, with expiry. Book contents stay encrypted.
+- Invoice acceptance links payer and invoice publicly. Face value stays encrypted.
+- Operator grants are public with expiry. Anyone can see that a payer authorized the router until a date. The operator can move any amount while valid, so only Lo contracts should ever be operators.
+- The advance is only safe if the payer actually pays through Lo. A payer who stops paying leaves the pool with the loss. Colluding payer and contractor pairs can manufacture running totals with real payments and draw against them. Self payment is blocked, collusion is the stated trust limit.
 
 ## Leak audit
 
-Planned at `audit/leak-audit.ts`. It will read only public chain data for a recorded demo run, with no keys, and publish a table of PASS, LEAKS or PUBLIC BY DESIGN per question. Honest failures stay in the table.
+`audit/leak-audit.ts` reads only public data for a recorded run, with no keys and no decryption, and answers six observer questions as PASS, LEAKS, PUBLIC BY DESIGN or UNTESTED. The committed table in docs/LEAK_AUDIT.md is a local mock run, labeled as such, with the two LEAKS rows kept. It must be regenerated from recorded testnet transactions after the approved deployment.

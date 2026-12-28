@@ -1,0 +1,115 @@
+# Self-audit (Phase 7)
+
+Status: self-audit by the build agent, 2026-12-28, before any deployment. Nothing was deployed and no testnet transaction was sent during this audit. This is not an independent audit. Shay audits next, then one deployment.
+
+Scope checked: every contract in `contracts/` against brief section 5 hard rules, app server routes, keeper, verify CLI, leak audit, deploy script and env surface. Fixes landed in `8d5c226` (contracts) and `073e80e` (off-chain, deploy recording, regenerated gas and leak tables). Regression tests are in `test/unit/AuditFixes.ts` plus added cases in app, keeper, audit and CLI suites.
+
+## Checked list
+
+- ACL grants after every ciphertext update: stored handles get allowThis plus named readers. Transient grants reviewed per call site, including who can obtain them.
+- Clamp instead of revert on encrypted conditions: no require reads an encrypted value. Plaintext reverts are workflow state only (status, deadline, ownership, batch size, self payment).
+- Event leaks: every event reviewed. No event carries an amount or a value derived from one. Addresses, ids, counts, expiries and workflow status are public by design and listed in PRIVACY_DESIGN.md.
+- Overflow and wraparound on every add, multiply and subtract, including fee and advance rate math, multiplier saturation, aggregate totals and schedule time.
+- Operator and delegation expiry boundaries: keeper executes strictly before expiry with a 30 second margin, delegation expiry is ACL enforced, income proof validity is expiry checked in plaintext.
+- Reentrancy and order of operations on token transfers: accounting uses transferred handles returned by the token, waterfall leg ordering, quote and confirm split, invoice settlement residual.
+- Who can call what: every external function, owner powers, hook callers, keeper powers, issuer powers.
+- Batch cumulative accounting: cumulative limits on the batch total, per item caps and credentials, duplicate contractors, zero and self addresses, payment id sequence.
+- Advance limit formula edge cases: multiplier, aggregate ceiling across payers, liquidity, fee floor, outstanding after repayment.
+- Sealed bid evaluation correctness and ties: strict less than, earliest bidder wins a tie, no bid under ceiling gives the zero address, payer cannot bid.
+- Invoice settlement residual: partial settlement, overpayment residual, settlement before advance, unilateral close.
+- Period and epoch finalize proof binding: checkSignatures inputs are the stored snapshot handles in order, finalized flags block replay, a proof for a different handle does not verify.
+- Credential revoke effect on in-flight work: new payments read the new handle, saved old handles still decrypt the old value, stated as a limit.
+- Agent caps against payer policy: agent daily and per transaction caps apply on top of payer window, reserve, per payment and credential checks.
+- App server routes: invite token storage, bind race and rate limits, admin token comparison, drip guards and caps.
+- Keeper idempotency and kill switch: claim records, stale claims, receipt status, retry simulation, one-shot close flags, corrupt state handling.
+- Verify CLI and leak audit honesty: invalid records, missing evidence, untested rows, conditional evidence text.
+- Deploy script: parameter validation before any deployment, one deploy refusal, incremental recording of addresses, code hashes and transaction hashes.
+
+## Findings fixed
+
+Contracts, commit `8d5c226`:
+
+1. Credential transient handles were callable by anyone. Transient computation access is a decryption oracle through derived handles, so `approvedHandleFor` and `tierHandleFor` are now wired-router only and grant transient access to the router and the policy contract directly. No transient re-delegation chain is relied on.
+2. A second issuer could overwrite another issuer credential. Replacement now requires the original issuer or the owner.
+3. Self payment manufactured a running total for advances against recycled money. Pay, batch, schedule, advance, invoice issue and sealed bid self cases now revert in plaintext. Colluding payer and contractor pairs remain the stated trust limit.
+4. Waterfall bypass: with balance between the net leg and the gross, the repayment leg clamped to zero at the token while the net leg landed. Net now moves only when the repayment leg moved in full.
+5. Advance ceiling was per request. It is now aggregate outstanding per contractor across payers.
+6. Multiplier overflow clamped every advance. The limit now saturates, still bounded by ceiling and liquidity. Fee and invoice advance math is overflow safe basis points with exact floor.
+7. Fake invoices could drain factoring: anyone could name any payer and draw 80 percent of an invented face value. Advance now requires payer acceptance, no prior settlement, and not past due. Settlement consumes the advance right, so an invoice paid without an advance cannot then be factored. Close requires both parties, so neither side can block settlement unilaterally while an advance is outstanding.
+8. Batch accepted zero and self contractors. Both revert in plaintext before any transfer.
+9. Keeper could close any payer period and publish the total without consent. Keeper close now requires payer opt-in with `setKeeperCloseAllowed`. The payer can always close their own period.
+10. Auditor grant view reported active after expiry. It now reports live status against block time.
+11. Aggregate outstanding subtraction could wrap if totals had clamped on overflow. Aggregates now floor at zero.
+12. Schedule next due could overflow uint64 and stick. It saturates.
+13. Reentrancy guard added on fund-moving entry points and hooks in the router, pool and factoring contracts. Accounting must follow token calls to read transferred handles, so the guard is the defense if a wired token ever called back. Non-fund paths rely on caller checks, which keeps batch HCU in bounds.
+14. Ownership can be renounced after wiring and verification, freezing owner setters. Optional final deploy step, decided by Shay.
+15. MAX_BATCH dropped from 3 to 2. After the fixes above, a batch of 3 estimates above the mock transaction gas cap. Contract, app, visibility copy and tests all say 2, and docs/GAS.md carries the new measurements.
+
+Off-chain, commit `073e80e`:
+
+16. Keeper marked reverted transactions done because receipt status was never checked. Writes now simulate first and throw on a reverted receipt, so retries recheck on-chain state instead of resending blindly.
+17. A keeper claim older than ten minutes blocked its job forever. Stale claims are retryable after the caller rechecked on-chain state. Corrupt keeper state now fails closed instead of forgetting every claim. State writes are atomic.
+18. Period close due flag left on closed a fresh empty period every pass. Close is one-shot per state file. All closed periods are finalized, not only the latest. A just-closed epoch is finalized in the same pass when decryption is ready.
+19. Keeper config accepted bad poll, retry, address and id values, and the chain client always used the BSC testnet chain object even for local 31337. Both fixed. Operator expiry margin is 30 seconds.
+20. Invite bind could race itself and had no rate limit. Binds serialise in-process and the route is rate limited. Invite ttl and accountant expiry are capped. Admin token comparison is timing safe. File stores write atomically.
+21. Drip global limit was 3 per day in total because both checks shared one limiter. Per address and global limits are separate, amount is capped at 0.01 tBNB, and the zero address is refused.
+22. Verify CLI silently dropped invalid recorded addresses and could report nothing deployed, passed with no recorded transactions, and did not check chain id. All three now fail plainly. Artifact paths resolve from the repo, not the working directory.
+23. Leak audit printed PASS for untested questions and evidence text that assumed its conclusion. Missing samples are UNTESTED and evidence is conditional on the data.
+24. Deploy script recorded nothing on testnet, swallowed ceiling failure, and validated parameters after deploying. It now validates first, refuses a second deployment, and rewrites deployments.json after every step with addresses, code hashes and transaction hashes. It also wires the registry router, demo payer auditor registration and keeper close opt-in, and can set the issuer and keeper from env.
+
+## Residual risks
+
+- Owner is fully trusted until renounced: rewiring any hook contract to a hostile address breaks the invariants that hook protects. See the trust table.
+- The deployed cUSDCMock wrapper behavior that matters most, transferred handle transient access for the calling operator and the operator expiry boundary second, is documented and probed read-only but not transaction tested. The first end to end run after deployment must confirm both before any demo claim.
+- Invite bind email is client supplied. Before live use it must come from a verified Privy server session. The token is the secret and the email check is a second lock, not authentication. Invite and keeper file stores are single instance. A multi-instance host needs a database behind the same interfaces.
+- Counterparty email to address resolution in the app is blocked until Privy session checks exist. Amount-only actions execute; counterparty actions stop with a plain message.
+- Gas shape leaks stay flagged in docs/LEAK_AUDIT.md: clamped versus normal and approved versus not approved differ in mock gas. Repeated testnet samples after deployment decide whether they persist.
+- Reserve floor uses a payer refreshed treasury snapshot, not a live balance read. A payer can set a snapshot that makes the floor meaningless for their own policy.
+- Fee distribution to lenders is pool level only. Positions are principal claims and accrued fees stay in liquidity.
+- An invoice advance that clamps for liquidity still marks the invoice advanced and cannot be retried. A clamped scheduled execution still consumes one execution.
+- Income proof and credential revocation cannot un-grant a saved handle. Validity state must be checked. Auditor delegation does enforce expiry and revocation in the ACL.
+- Period and epoch totals, once finalized, are public forever. Closing is a publishing decision.
+- Batch duplicate contractors each pass the per payment cap individually while the batch total passes cumulative caps. Multiple single payments have the same property against the per payment cap. The window cap is the cumulative bound.
+- Sealed bid ties go to the earliest bidder in submission order. A zero quote under the ceiling wins.
+
+## Trust table
+
+| Actor | Can do | Cannot do |
+|---|---|---|
+| Owner (deployer) | Wire and rewire contracts, set issuers, keeper, multiplier, fee, ceiling, advance rate, revoke any credential, close epochs, renounce ownership | Decrypt user amounts except pool and factoring aggregate totals granted to owner, move user funds directly |
+| Issuer | Issue and revoke own credentials, decrypt flag and tier it issued | Overwrite another issuer credential, decrypt payments |
+| Keeper | Execute due schedules with fixed amounts, close opted-in periods, close and finalize epochs, finalize periods | Change amounts, decrypt anything, close a period without payer opt-in, execute at or after operator expiry through Lo checks |
+| Operator grant holder (router, pool, factoring) | Move any amount from the granting holder while the grant is valid, within Lo contract logic | Act after expiry, exceed Lo contract logic |
+| Payer | Set own policy and snapshot, pay, schedule, register agents, delegate auditor access, close own period, accept invoices | Decrypt contractor balance, bypass own caps through Lo, pay themselves |
+| Contractor | Take advances within limit, issue invoices, create income proofs, bid | Advance against self payments or unaccepted invoices, decrypt payer policy |
+| Lender | Deposit and withdraw within position and liquidity, decrypt own position | Decrypt other positions or borrower figures |
+| Accountant | Decrypt delegated book handles until expiry or revocation | Move funds, decrypt after expiry or revocation |
+| Verifier | Decrypt the one income proof result granted to them | Decrypt the amount or threshold |
+| Public | See addresses, timing, existence, workflow status, finalized period and epoch totals, leak audit | Decrypt amounts, balances, caps, bids or positions |
+
+## Planned deploy sequence after Shay approval
+
+One deployment, in this order, with no step skipped:
+
+1. Shay audits this file and the contracts, decides parameters (multiplier, fee, advance rate, ceiling), issuer address, keeper address, and whether ownership is renounced at the end.
+2. Privy app created by Shay, app ID into host env. Deployer and keeper wallets funded with tBNB. Faucet wallet funded if the drip path is used.
+3. Preflight: `npm run compile`, `npm test`, `npm run test:all`, `npm run build:app`, `npm run verify` shows pre-deployment, CI green on the exact commit to deploy.
+4. Set env names only from .env.example in the shell or host settings. Set `LO_ALLOW_TESTNET_DEPLOY=shay-approved` for this run only.
+5. Run the deploy script once against BSC testnet. It deploys registry, policy, router, pool, factoring, period totals, income proof, sealed bids and the demo payer AuditorAccess in that order, wires every setter, registers the demo auditor, opts the demo payer in to keeper close, sets keeper and issuer if provided, and sets the encrypted ceiling. deployments.json is rewritten after each step with loContracts, codeHashes and transactions.
+6. Commit deployments.json immediately. Run `npm run verify` with the RPC set. It must pass chain, code hash and recorded transaction checks before anything else.
+7. End to end run on testnet with demo accounts: credential issue, policy set, operator grants with short expiry, pay, batch of 2, schedule and keeper execution before expiry, advance, repayment waterfall, invoice issue, accept, advance and settle, sealed bid evaluate and award, auditor delegate, read, revoke and expiry, income proof, period close and finalize, epoch close and finalize. Record every transaction hash, label, target and expected topic into deployments.json transactions. This run confirms wrapper transferred handle access and the operator expiry boundary with real transactions.
+8. Regenerate evidence: leak audit from recorded testnet transactions, gas table from testnet receipts, docs/EVIDENCE.md with explorer links, README proof section with addresses and hashes. Local tables stay labeled local.
+9. Host the app and keeper with env set, smoke every role screen signed in, confirm the drip or sponsor gas path with a fresh embedded wallet.
+10. Optional, only if Shay decides: renounce ownership on the system contracts after verification, then re-run verify. AuditorAccess ownership stays with each payer.
+11. Submission pack: video to docs/DEMO.md shot list, X thread draft for Shay approval, HackQuest form.
+
+What would force a redeploy: a contract bug found after step 5, wrong constructor wiring that setters cannot fix (token address, router in IncomeProof is settable, registry and policy in the router are settable), a wrong ceiling or parameter is not a redeploy because setters exist, and a lost deployments.json is not a redeploy because the script records after every step and the commit in step 6 preserves it. The sequence avoids redeploy by validating parameters before deploying, recording incrementally, refusing a second run, verifying code hashes before the end to end run, and keeping every tunable behind a setter until the optional renounce.
+
+## What remains for Shay
+
+- Audit the contracts and this file. Decide parameters, issuer, keeper and the renounce question.
+- Create the Privy app, enable email and Google plus embedded wallets, check fee sponsorship on BSC testnet without a card, share only the app ID. App secret goes to host env through a secure route, never chat.
+- Fund deployer, keeper and faucet wallets with tBNB, or say which faucet route to use.
+- Ask the organizers: prior code reuse, ID check at payout and for whom, winner selection and payment, one entry per person.
+- Check the Zama bonus pool: earlier Developer Program participation under the GitHub username devshaydez.
+- Approve the single deployment by setting the approval flag himself when ready.

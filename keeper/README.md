@@ -11,15 +11,19 @@ after audit and deployment approval.
 
 Rules baked in:
 
-- Schedule execution happens strictly before operator expiry. At the expiry
-  second it stops. Expiry per schedule is configured in
+- Schedule execution happens strictly before operator expiry, with a
+  30 second margin. Near or at the expiry second it stops. Expiry per schedule is configured in
   `LO_KEEPER_OPERATOR_EXPIRY` as `scheduleId:unixExpiry` pairs because the
   token interface exposes `isOperator` but not the expiry timestamp.
-- Idempotency keys are claimed before sending. A claimed or done key is
-  skipped on later passes. On chain state is the second guard.
+- Idempotency keys are claimed before sending. A fresh claim or done key
+  is skipped on later passes, a claim older than ten minutes is retryable
+  after on chain state is rechecked, and writes simulate first and check
+  receipt status so reverted transactions are never marked done.
 - Kill switch: `LO_KEEPER_KILL=1` or a file at `LO_KEEPER_KILL_FILE`.
-- Period and epoch close are due driven by `LO_KEEPER_CLOSE_PERIODS=1` and
-  `LO_KEEPER_CLOSE_EPOCH=1`. Finalisation waits until public decryption is
+- Period and epoch close are one-shot due flags, `LO_KEEPER_CLOSE_PERIODS=1`
+  and `LO_KEEPER_CLOSE_EPOCH=1`, recorded in the state file so leaving a
+  flag on does not close fresh periods every pass. Period close also needs
+  payer opt-in on chain. Finalisation waits until public decryption is
   ready, then sends the proof into the finalize call.
 - The keeper wallet holds only gas money. Its key is server env only.
 
