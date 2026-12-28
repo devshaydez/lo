@@ -1,0 +1,48 @@
+"use client";
+import { createContext, useContext, type ReactNode } from "react";
+
+// The embedded wallet is an internal detail. Screens never show a connect
+// wallet button and never use an address as primary UI. This context only
+// carries what execution needs: readiness, the sender address for proof
+// binding, a signer for decryption permits, and a send function.
+export type LoWallet = {
+  ready: boolean;
+  authenticated: boolean;
+  senderAddress: string | null;
+  email: string | null;
+  signIn: (() => void) | null;
+  signOut: (() => void) | null;
+  sendTransaction: ((args: {
+    to: string;
+    data: string;
+    sponsor: boolean;
+  }) => Promise<string>) | null;
+  getSigner: (() => Promise<unknown>) | null;
+};
+
+const unavailableWallet: LoWallet = {
+  ready: false,
+  authenticated: false,
+  senderAddress: null,
+  email: null,
+  signIn: null,
+  signOut: null,
+  sendTransaction: null,
+  getSigner: null,
+};
+
+const Ctx = createContext<LoWallet>(unavailableWallet);
+
+export function LoWalletProvider({
+  value,
+  children,
+}: {
+  value: LoWallet;
+  children: ReactNode;
+}) {
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useLoWallet(): LoWallet {
+  return useContext(Ctx);
+}
