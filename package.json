@@ -14,7 +14,15 @@
     "test": "hardhat test",
     "clean": "rimraf ./artifacts ./cache",
     "deploy:local": "hardhat run script/deploy.ts",
-    "gas:local": "hardhat run script/gas.ts"
+    "gas:local": "hardhat run script/gas.ts",
+    "verify": "node cli/verify.ts",
+    "leak-audit": "node audit/leak-audit.ts",
+    "leak-fixture": "hardhat run script/leak-fixture.ts",
+    "test:audit-cli": "node --test audit/leak-audit.test.ts cli/verify.test.ts",
+    "test:app": "npm --prefix app run test",
+    "test:keeper": "npm --prefix keeper run test",
+    "build:app": "npm --prefix app run build",
+    "build:keeper": "npm --prefix keeper run build"
   },
   "dependencies": {
     "@fhevm/solidity": "^0.14.9",

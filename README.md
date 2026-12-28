@@ -2,7 +2,7 @@
 
 Private contractor payments and credit for businesses, built for the BNB Privacy Hackathon, Zama track (Confidential Onchain Finance).
 
-Status: building. Contracts C1 to C10 are written and tested in the local FHE mock (49 tests passing). Nothing is deployed yet, and there is no live demo yet. Deployment waits for Shay audit and approval.
+Status: building. Contracts C1 to C10 are written and tested in the local FHE mock (49 tests passing). The Next.js role app, keeper, leak audit and verify CLI are built and tested locally. Nothing is deployed yet, and there is no live demo yet. Deployment waits for Shay audit and approval.
 
 Deadline: 15 January 2027, 23:59 UTC. Target submission: 14 January 2027.
 
@@ -19,6 +19,9 @@ The contract ideas here have prior art. Lo aims to win on execution: deployed co
 - A guarded deploy script, `script/deploy.ts`, that refuses BSC testnet unless Shay sets the approval flag himself. Local dry run: `npm run deploy:local`.
 - Verified Zama BSC testnet infrastructure addresses in `deployments.json`. These are Zama contracts, not Lo deployments.
 - `PRIVACY_DESIGN.md` skeleton. It describes the intended design, not a finished or audited system.
+- Phase 3 app in `app/`: payer, contractor, issuer, lender, accountant, verifier, public verify and labeled demo walkthrough screens, M13 visibility panel on every action, Privy email and Google embedded wallets behind `NEXT_PUBLIC_PRIVY_APP_ID`, invites with one-time hashed tokens, and a guarded tBNB drip route. With no env set it builds and renders honest unavailable states. See `app/README.md`.
+- Phase 4 keeper in `keeper/`: schedule execution strictly before operator expiry, period and epoch close and finalisation, idempotency, retries with backoff, kill switch, logs without amounts. It refuses chain 97 unless `LO_KEEPER_ALLOW_TESTNET=shay-approved`. See `keeper/README.md`.
+- Phase 5 leak audit and verify CLI: `npm run leak-audit` writes `docs/LEAK_AUDIT.md` from public data only. The committed table is a local mock run, labeled as such, with honest LEAKS rows kept. `npm run verify` checks deployed bytecode hashes and recorded transaction effects; before deployment it reports plainly that nothing is deployed yet and exits 0.
 
 Nothing in this repo has been audited. Testnet only. Mock tokens only. Do not use with real funds.
 
