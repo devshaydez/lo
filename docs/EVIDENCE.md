@@ -33,15 +33,28 @@ Contract coverage by area: token wrapper usage, credential issue and revoke, pol
 
 ## Staged probe on BSC testnet, 2026-12-29
 
-Chain-only mode, Privy steps pending. Probe contracts, not product contracts:
+Chain-only mode on BSC testnet chain 97, completed 2026-12-29. Steps 3 to 8 all passed. Steps 1 and 2, Privy sign-in wallet and drip, are pending because the Privy app is not created yet, and both remain required before the full deploy. Probe contracts, not product contracts:
 
 ```text
 loProbe: 0xbccab2c257832ed9667b78e4a46950a1050ffba0
 
 loOperatorProbe: 0x8e05ef41f0e9d90a963068690b4273838342ab18
+
+probeAuditorAccess: 0x1c8578c34a3ebbdab3135b9fc3e59d40b72a09d1
+
+holder: 0x7231ddb33da1edbf5e722ea9df032fbafad89956
 ```
 
-Steps encrypt-values-accepted and operator-handle-usable passed live. Step fhe-muldiv ran its transaction and user decrypted, then failed reading the result shape, fixed in AUDIT finding 49. Rerun resumes at step 5. The probe record file stays local and is gitignored.
+Per step, from the probe record:
+
+- encrypt-values-accepted: passed. SDK encryptValues input of 12345 accepted by LoProbe, total handle set. Transaction `0x29834f4ae36fde20dfe9b0fc338a17f5f1871317ec28ceaf2480f91b77998515`.
+- operator-handle-usable: passed. The holder auto-funded by mint, approve and wrap of 100000 micro units of test money, then LoOperatorProbe as operator called confidentialTransferFrom on cUSDCMock for 1000 micro units and FHE.added the returned transferred handle in the same transaction. Recorded transactions: `0x17f7b28439feced2f6f65ce8381da0801613cd8218d21e5411b238851078afbc`, `0x76ee6783a11a469acfb57d2867618eee7a2caa87bde787f2c2b35d61bb536026`, `0xf61f8d1e3f7572b0f9c4540e68e2428460d21eda2dcd50d308f8cb7fcbb9d709`, `0x0b1a90d82575c90c55d4b3b413ba8727ea3b88604b949fec499a1af1205cf363`, `0x77717cc0415f9c7008aba5b617bd14393db43dfc01b86fcf77047ef04d07f4bb`.
+- fhe-muldiv: passed. FHE.mulDiv in the AdvancePool fee settlement shape, encrypted position 2000000 times plaintext chunk 10000000000 over divisor 1000000000000, user decrypted to the expected 20000. Transaction `0x7668635d1e7fec4e075f58a1188a7044b6f363a2bb75682c38323d41a3da9e9b`. An earlier run of this step failed reading the ClearValue result shape, fixed in AUDIT finding 49.
+- operator-expiry-boundary: passed on retry. The first attempt was inconclusive: the block landed 1 second past expiry and the operator was invalid there. The retry landed in the block at the exact expiry second 1798540185 and isOperator returned true. Conclusion: the deployed cUSDCMock treats timestamp == until as still valid. Lo checks isOperator before every transferFrom and executes strictly before expiry regardless, so Lo behaviour does not depend on the boundary second. Transaction `0x1516690937f8dc08e654f33bcc2b293791cb4f1b1c0deb387aea30e5ea007c0c`.
+- user-decrypt: passed. Both probe totals user decrypted to the amounts sent, LoProbe 12345 and LoOperatorProbe 1000.
+- delegate-and-revoke: passed. AuditorAccess probe contract deployed, delegate set the expiry and revoke cleared it, both read back on chain. Transactions `0xedcc2e24b8dca94044c76d44189cd05814ed5023d44a5d5600f43aac6f9107b8` and `0xe83b522da87ecac33245d7d0c2a538211421b425471e9e04b744302f9aece615`.
+
+The probe record file stays local and is gitignored. Chain probe completion is not probe completion: steps 1 and 2 rerun without chain-only mode once the Privy app exists.
 
 ## Verified read-only facts
 
