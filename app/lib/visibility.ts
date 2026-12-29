@@ -39,6 +39,7 @@ export type ActionId =
   | "issuer-approve"
   | "lender-deposit"
   | "lender-withdraw"
+  | "lender-claim-fees"
   | "accountant-books"
   | "verifier-proof"
   | "public-verify";
@@ -323,7 +324,7 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
   "lender-deposit": {
     action: "lender-deposit",
     title: "Deposit to the pool",
-    you: "Your own position, decrypted for you.",
+    you: "Your own position and settled pending fee share, decrypted for you. Depositing during an epoch shares that epoch fees.",
     cells: {
       issuer: no("Your deposit amount."),
       counterparty: no("Your deposit amount."),
@@ -335,13 +336,25 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
   "lender-withdraw": {
     action: "lender-withdraw",
     title: "Withdraw from the pool",
-    you: "Your remaining position. A withdrawal over available liquidity clamps.",
+    you: "Your remaining position. A withdrawal over available liquidity clamps. Withdrawing during an epoch forfeits that unfinalized epoch fee share; settled pending fees stay claimable.",
     cells: {
       issuer: no("Your withdrawal amount."),
       counterparty: no("Your withdrawal amount."),
       auditor: no("Your position unless access was delegated and granted."),
       lender: no("Other lenders see only their own position."),
       public: pub("That a withdrawal happened and the lender address. Not the amount."),
+    },
+  },
+  "lender-claim-fees": {
+    action: "lender-claim-fees",
+    title: "Claim fee share",
+    you: "Your settled pending fees, decrypted for you. A claim pays the smaller of pending fees, fee reserve and liquidity, so it can pay partly while fee cash is lent out and the rest stays pending.",
+    cells: {
+      issuer: no("Your fee share or claim amount."),
+      counterparty: no("Your fee share or claim amount."),
+      auditor: no("Your fee share unless access was delegated and granted."),
+      lender: no("Other lenders see only their own fee share."),
+      public: pub("That a fee claim happened and the lender address. Not the amount, and the same event fires whether it pays in full, partly or zero."),
     },
   },
   "accountant-books": {
@@ -373,13 +386,13 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
   "public-verify": {
     action: "public-verify",
     title: "Public verify page",
-    you: "Period totals, the pool lent-within-deposits flag and liquidity, contract addresses and code hashes.",
+    you: "Period totals, the pool lent-within-deposits flag, liquidity, cumulative accrued fees and utilisation, contract addresses and code hashes. The flag cannot detect a defaulting payer.",
     cells: {
       issuer: yes("The same public figures as everyone."),
       counterparty: yes("The same public figures as everyone."),
       auditor: yes("The same public figures, plus delegated books if any."),
       lender: yes("The same public figures as everyone."),
-      public: pub("Period totals, the pool lent-within-deposits flag and liquidity once finalised. No line items."),
+      public: pub("Period totals and the pool epoch snapshot once finalised: lent-within-deposits flag, outstanding, deposited, liquidity, cumulative accrued fees and utilisation. No line items."),
     },
   },
 };

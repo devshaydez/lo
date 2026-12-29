@@ -1,24 +1,20 @@
 // Centralised contract and function names for the app execution layer.
+// Names are confirmed against the merged contracts and lib/abis.ts is
+// regenerated from the compiled artifacts after any contract change.
 //
-// The contracts workstream is changing semantics concurrently with this
-// app work: the AdvancePool solvent flag becomes a lent-within-deposits
-// flag with liquidity in the epoch snapshot, InvoiceFactoring gains a
-// per-contractor ceiling and a retryable clamped advance, lenders gain
-// pro-rata fee shares, and executeScheduled is restricted to the payer or
-// the keeper. Those changes are internal to the contracts or read-only
-// epoch fields, so no user action below changes shape. If a function name
-// does change in that workstream, this module is the one place to update,
-// together with regenerating lib/abis.ts from artifacts.
-//
-// Assumptions coded against, to confirm at merge time:
-// - Epoch snapshot read fields are named for lent-within-deposits plus
-//   liquidity, never solvency. The app does not call epoch getters yet.
-// - A clamped invoice advance stays retryable, so advanceAgainstInvoice
-//   can be sent again for the same invoice id.
+// - AdvancePool epoch snapshot: epochInfo returns closed, finalized,
+//   lentWithinDeposits, outstanding, deposited, liquidity and cumulative
+//   accruedFees. The flag measures lent out within deposits only. It
+//   cannot detect a default, and liquidity is published alongside so
+//   utilisation is visible.
+// - Lenders earn pro-rata fee shares: claimFees settles and pays the
+//   smaller of pending fees, fee reserve and liquidity, and
+//   pendingFeesHandle reads settled pending fees for one lender.
+// - InvoiceFactoring has a per-contractor ceiling and a clamped advance
+//   stays retryable until an advance actually lands, so
+//   advanceAgainstInvoice can be sent again for the same invoice id.
 // - executeScheduled only succeeds for the payer or the keeper, so the
 //   app offers it on the payer screen only and never impersonates a keeper.
-// - Fee shares accrue inside AdvancePool; lender deposit and withdraw
-//   keep their current signatures.
 
 export const FN = {
   wrap: "wrap",
@@ -47,6 +43,10 @@ export const FN = {
   currentPeriodOf: "currentPeriodOf",
   periodTotalHandle: "totalHandle",
   requestAdvance: "requestAdvance",
+  claimFees: "claimFees",
+  pendingFeesHandle: "pendingFeesHandle",
+  currentEpoch: "currentEpoch",
+  epochInfo: "epochInfo",
   deposit: "deposit",
   withdraw: "withdraw",
   issueInvoice: "issueInvoice",

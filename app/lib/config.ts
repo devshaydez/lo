@@ -100,9 +100,13 @@ export function buildConfig(
     zamaInfrastructure: deployments.zamaInfrastructure ?? {},
     codeHashes: deployments.codeHashes ?? {},
     transactions: deployments.transactions ?? [],
+    // Recorded by the deploy script in deployments.json, so auditor
+    // setup works post-deploy with no extra env. The env value, when
+    // set, overrides the recorded bytecode.
     auditorAccessBytecode:
-      deployments.auditorAccessBytecode ??
-      ((env.NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE ?? "").trim() || null),
+      (env.NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE ?? "").trim() ||
+      deployments.auditorAccessBytecode ||
+      null,
     unavailableReason: reasons.length ? reasons.join("; ") : null,
   };
 }

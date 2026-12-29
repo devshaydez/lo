@@ -26,6 +26,16 @@ describe("config parsing", () => {
     expect(config.deployed).toBe(false);
     expect(config.contracts).toEqual({});
   });
+  it("auditor bytecode comes from deployments, env overrides it", () => {
+    const recorded = buildConfig({}, { auditorAccessBytecode: "0x6000" });
+    expect(recorded.auditorAccessBytecode).toBe("0x6000");
+    const overridden = buildConfig(
+      { NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE: "0x6001" },
+      { auditorAccessBytecode: "0x6000" },
+    );
+    expect(overridden.auditorAccessBytecode).toBe("0x6001");
+    expect(buildConfig({}, {}).auditorAccessBytecode).toBeNull();
+  });
   it("explorer links only for real hashes", () => {
     expect(explorerTxUrl(null)).toBeNull();
     expect(explorerTxUrl("0x123")).toBeNull();
@@ -34,7 +44,7 @@ describe("config parsing", () => {
 });
 
 describe("payroll CSV", () => {
-  it("parses rows and chunks at MAX_BATCH 3", () => {
+  it("parses rows and chunks at MAX_BATCH 2", () => {
     const rows = parsePayrollCsv("email,amount\na@example.com,10\nb@example.com,2.5\nc@example.com,1\nd@example.com,1");
     expect(rows).toHaveLength(4);
     expect(chunkBatch(rows).map((b) => b.length)).toEqual([2, 2]);

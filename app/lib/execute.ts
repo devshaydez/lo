@@ -872,6 +872,23 @@ export async function executeContractAction(args: {
       return done(`${action.title} confirmed on chain. Amounts stay encrypted; a withdrawal over available liquidity clamps.`);
     }
 
+    case "lender-claim-fees": {
+      const pool = addressOf("advancePool");
+      // Pending-fees read first: settled pending fees only. The claim
+      // itself settles any fee index movement since the last settle
+      // before paying, so this read never gates the claim amount.
+      await deps.readContract({
+        address: pool,
+        contract: "advancePool",
+        functionName: FN.pendingFeesHandle,
+        args: [sender],
+      });
+      await send("advancePool", pool, FN.claimFees, [], action.title);
+      return done(
+        "Fee claim confirmed on chain. It pays the smaller of pending fees, fee reserve and liquidity, so it may have paid partly while fee cash is lent out. Any remainder stays pending for a later claim. Amounts stay encrypted.",
+      );
+    }
+
     default:
       throw new Error(`Action ${action.id} has no execution path. Nothing was sent.`);
   }

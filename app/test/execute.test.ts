@@ -257,6 +257,29 @@ describe("every contract action has an execution path", () => {
   });
 });
 
+describe("lender fee claim", () => {
+  it("reads pending fees for the sender, then sends claimFees", async () => {
+    const reads: Array<{ functionName: string; args: unknown[] }> = [];
+    const { sent, wallet, deps } = harness({
+      readContract: async ({ functionName, args }) => {
+        reads.push({ functionName, args });
+        return "0x" + "ab".repeat(32);
+      },
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "lender-claim-fees")!;
+    const result = await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: {},
+      deps,
+    });
+    expect(reads).toEqual([{ functionName: "pendingFeesHandle", args: [SENDER] }]);
+    expect(functionNames(sent)).toEqual(["claimFees"]);
+    expect(result.summary).toContain("stays pending");
+  });
+});
+
 describe("CSV payroll splitting", () => {
   it("50 rows run as 25 transactions behind one progress bar", async () => {
     const { sent, wallet, deps } = harness();

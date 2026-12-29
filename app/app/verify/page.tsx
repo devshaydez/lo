@@ -10,17 +10,25 @@ export default function VerifyPage() {
     <>
       <h1>Public verify</h1>
       <p>
-        Period totals, the pool lent-within-deposits flag and liquidity, contract addresses and code hashes from
+        Period totals, the pool epoch snapshot (lent-within-deposits flag,
+        outstanding, deposited, liquidity, cumulative accrued fees and
+        utilisation), contract addresses and code hashes from
         deployments.json, the leak table and the verify command. No sign in
-        needed. No line items are ever shown here.
+        needed. No line items are ever shown here. The lent-within-deposits
+        flag measures gross outstanding against deposits only. It cannot
+        detect a defaulting payer, which is why liquidity and utilisation,
+        the cash actually available, are published alongside it.
       </p>
       <article className="card">
         <h3>Period totals and pool epoch snapshot</h3>
         {config.deployed ? (
           <p role="status">
-            Finalised period totals, the lent-within-deposits flag and liquidity are read from
-            chain after close. If none are finalised yet, this section stays
-            empty rather than estimating.
+            Finalised period totals and the pool epoch snapshot are read from
+            chain after close: lent-within-deposits flag, outstanding,
+            deposited, liquidity, cumulative accrued fees published at epoch
+            close, and utilisation. Epochs finalize in close order. If none
+            are finalised yet, this section stays empty rather than
+            estimating.
           </p>
         ) : (
           <p className="state state-unavailable" role="status">
