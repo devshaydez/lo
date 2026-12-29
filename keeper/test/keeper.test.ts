@@ -31,7 +31,7 @@ function mockChain(overrides: Partial<ChainClient> = {}): ChainClient & { calls:
     finalizePeriod: async () => { calls.push("finalizePeriod"); return "0x123"; },
     currentEpoch: async () => 1n,
     epochInfo: async () => ({ closed: true, finalized: false }),
-    epochHandles: async () => ["0xh1", "0xh2"],
+    epochHandles: async () => ["0xh1", "0xh2", "0xh3", "0xh4"],
     closeEpoch: async () => { calls.push("closeEpoch"); return "0x456"; },
     finalizeEpoch: async () => { calls.push("finalizeEpoch"); return "0x789"; },
     publicDecrypt: async () => ({ abiEncodedCleartexts: "0x00", decryptionProof: "0x01" }),
@@ -207,6 +207,65 @@ describe("finalize sequencing", () => {
     expect((await keeper2.runEpochs())[0].status).toBe("done");
     expect((await keeper2.runEpochs())[0].status).toBe("skipped");
     expect(ready.calls).toEqual(["finalizeEpoch"]);
+  });
+  it("epoch finalize proof covers the four snapshot handles in order", async () => {
+    const seen: string[][] = [];
+    const chain = mockChain({
+      publicDecrypt: async (handles) => {
+        seen.push(handles);
+        return { abiEncodedCleartexts: "0x00", decryptionProof: "0x01" };
+      },
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_EPOCH_IDS: "0" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    expect((await keeper.runEpochs())[0].status).toBe("done");
+    // Outstanding, deposited, liquidity, accruedFees.
+    expect(seen).toEqual([["0xh1", "0xh2", "0xh3", "0xh4"]]);
+  });
+  it("epochs finalize sequentially even when configured out of order", async () => {
+    const finalized = new Set<bigint>();
+    const order: bigint[] = [];
+    const chain = mockChain({
+      epochInfo: async (id) => ({ closed: true, finalized: finalized.has(id) }),
+      finalizeEpoch: async (id) => {
+        order.push(id);
+        finalized.add(id);
+        return "0x789";
+      },
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_EPOCH_IDS: "1,0" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const outcomes = await keeper.runEpochs();
+    expect(outcomes.map((o) => o.status)).toEqual(["done", "done"]);
+    expect(order).toEqual([0n, 1n]);
+  });
+  it("a later epoch waits while an earlier epoch is unfinalized", async () => {
+    const chain = mockChain({
+      epochInfo: async (id) => ({ closed: true, finalized: id === 99n }),
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_EPOCH_IDS: "1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const outcomes = await keeper.runEpochs();
+    expect(outcomes[0].status).toBe("waiting");
+    expect(outcomes[0].reason).toContain("finalize in order");
+    expect(chain.calls).toEqual([]);
+  });
+  it("decryption not ready for an epoch stops later epochs in the pass", async () => {
+    const chain = mockChain({ publicDecrypt: async () => null });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_EPOCH_IDS: "0,1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const outcomes = await keeper.runEpochs();
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0].status).toBe("waiting");
+    expect(chain.calls).toEqual([]);
   });
 });
 

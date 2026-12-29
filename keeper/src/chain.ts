@@ -32,8 +32,8 @@ const periodAbi = parseAbi([
 ]);
 const poolAbi = parseAbi([
   "function currentEpoch() view returns (uint256)",
-  "function epochInfo(uint256 epochId) view returns (bool closed, bool finalized, bool solvent, uint64 outstanding, uint64 deposited)",
-  "function epochHandles(uint256 epochId) view returns (bytes32 outstanding, bytes32 deposited)",
+  "function epochInfo(uint256 epochId) view returns (bool closed, bool finalized, bool lentWithinDeposits, uint64 outstanding, uint64 deposited, uint64 liquidity, uint64 accruedFees)",
+  "function epochHandles(uint256 epochId) view returns (bytes32 outstanding, bytes32 deposited, bytes32 liquidity, bytes32 accruedFees)",
   "function closeEpoch() returns (uint256 epochId)",
   "function finalizeEpoch(uint256 epochId, bytes abiEncodedCleartexts, bytes decryptionProof)",
 ]);
@@ -169,14 +169,17 @@ export class ViemChainClient implements ChainClient {
     });
     return { closed: result[0], finalized: result[1] };
   }
-  async epochHandles(epochId: bigint): Promise<[string, string]> {
+  // Four snapshot handles in contract order: outstanding, deposited,
+  // liquidity, cumulative accrued fees. The finalize proof must cover
+  // all four in this order.
+  async epochHandles(epochId: bigint): Promise<[string, string, string, string]> {
     const result: any = await this.publicClient.readContract({
       address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
       abi: poolAbi,
       functionName: "epochHandles",
       args: [epochId],
     });
-    return [result[0], result[1]];
+    return [result[0], result[1], result[2], result[3]];
   }
   closeEpoch(): Promise<string> {
     return this.write(this.config.contracts.advancePool, "LO_ADVANCE_POOL", poolAbi as never, "closeEpoch", []);

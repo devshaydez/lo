@@ -34,7 +34,8 @@ export interface ChainClient {
   finalizePeriod(payer: string, periodId: bigint, d: PublicDecryption): Promise<string>;
   currentEpoch(): Promise<bigint>;
   epochInfo(epochId: bigint): Promise<{ closed: boolean; finalized: boolean }>;
-  epochHandles(epochId: bigint): Promise<[string, string]>;
+  // Outstanding, deposited, liquidity, accruedFees, in that order.
+  epochHandles(epochId: bigint): Promise<[string, string, string, string]>;
   closeEpoch(): Promise<string>;
   finalizeEpoch(epochId: bigint, d: PublicDecryption): Promise<string>;
   // Returns null when public decryption is not ready yet.
@@ -224,6 +225,11 @@ export class Keeper {
         if (current > 0n && !epochIds.includes(current - 1n)) epochIds.push(current - 1n);
       }
     }
+    // Epochs finalize strictly in close order on chain (the fee index
+    // increment is the delta since the previous finalized epoch), so
+    // sort ascending and stop at the first epoch that cannot finalize
+    // in this pass instead of sending a later finalize that reverts.
+    epochIds.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const epochId of epochIds) {
       if (this.killSwitchOn()) {
         outcomes.push({ key: `epoch:${epochId}`, status: "skipped", reason: "kill switch on" });
@@ -239,15 +245,29 @@ export class Keeper {
         outcomes.push({ key, status: "skipped", reason: "already finalized" });
         continue;
       }
+      if (epochId > 0n) {
+        const previous = await this.deps.chain.epochInfo(epochId - 1n);
+        if (!previous.finalized) {
+          outcomes.push({
+            key,
+            status: "waiting",
+            reason: `epoch ${epochId - 1n} is not finalized yet, epochs finalize in order`,
+          });
+          break;
+        }
+      }
       const handles = await this.deps.chain.epochHandles(epochId);
-      const decryption = await this.deps.chain.publicDecrypt(handles);
+      const decryption = await this.deps.chain.publicDecrypt([...handles]);
       if (!decryption) {
         outcomes.push({ key, status: "waiting", reason: "public decryption not ready" });
-        continue;
+        break;
       }
-      outcomes.push(
-        await this.runIdempotent(key, () => this.deps.chain.finalizeEpoch(epochId, decryption)),
+      const outcome = await this.runIdempotent(key, () =>
+        this.deps.chain.finalizeEpoch(epochId, decryption),
       );
+      outcomes.push(outcome);
+      // Only a confirmed finalize unblocks the next epoch in this pass.
+      if (outcome.status !== "done") break;
     }
     return outcomes;
   }
