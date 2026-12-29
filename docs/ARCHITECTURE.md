@@ -35,7 +35,7 @@ Wiring is by constructor and owner setters. The router reads credentials through
 1. Payer wraps test stablecoin into the confidential token and grants the router operator rights with an expiry.
 2. Issuer issues the contractor credential. Payer sets encrypted policy.
 3. Pay: amount, credential and policy combine in one encrypted expression. A failing payment clamps to zero with the same event. The repayment share goes to the pool first and the net leg moves only if repayment moved in full. Accounting uses transferred handles returned by the token, so an underfunded balance cannot inflate a running total.
-4. Advance: limit is running total times multiplier minus outstanding, bounded by the aggregate per contractor ceiling and pool liquidity. Fee is deducted upfront and accrues to lenders pro-rata through a fee index that moves at epoch finalize. The next payment from the same payer repays first. Deposit, withdraw and fee claim wait while a closed epoch is unfinalized, and a claim pays partly while fee cash is lent out.
+4. Advance: limit is running total times multiplier minus outstanding, bounded by the aggregate per contractor ceiling and pool liquidity. Fee is deducted upfront and accrues to lenders pro-rata through a fee index that moves at epoch finalize. The next payment from the same payer repays first. Only deposit waits while a closed epoch is unfinalized; withdraw and fee claim stay open so a stalled finalization cannot freeze lender funds, the next epoch cannot close until the pending one finalizes, and a claim pays partly while fee cash is lent out.
 5. Invoice: contractor issues, payer accepts, contractor advances at the rate inside the per-contractor ceiling, payer settlement keeps the advance share in factoring and forwards the residual. A clamped advance stays retryable until an advance actually lands; the public retry may suggest the first attempt clamped.
 6. Public totals: period close and epoch close mark snapshot handles publicly decryptable, finalize verifies the KMS proof in a second transaction and stores plaintext totals. Epoch finalize covers four handles in order, outstanding, deposited, liquidity and cumulative accrued fees, and epochs finalize in close order. The lentWithinDeposits flag cannot detect a default; liquidity and utilisation show the cash actually available. Line items stay encrypted.
 
@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 182 source, 227 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 195 source, 240 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.

@@ -1,6 +1,6 @@
 # Evidence
 
-Status: local evidence only. Nothing is deployed, there are no testnet transactions, no live demo and no explorer links yet. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the pre-deploy audit fixes and seam reconciliation. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
+Status: local evidence only. Nothing is deployed, there are no testnet transactions, no live demo and no explorer links yet. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
 
 ## Test counts, source against executed
 
@@ -8,13 +8,13 @@ Source counts are test cases written in the files, counted by grep for it and te
 
 | Suite | Source cases | Executed | Command |
 |---|---:|---:|---|
-| Contracts, unit plus invariant, local FHE mock | 93 | 93 passing | `npm test` |
-| App | 55 | 100 passing | `npm run test:app` |
+| Contracts, unit plus invariant, local FHE mock | 99 | 99 passing | `npm test` |
+| App | 62 | 107 passing | `npm run test:app` |
 | Keeper | 22 | 22 passing | `npm run test:keeper` |
 | Leak audit and verify CLI | 12 | 12 passing | `npm run test:audit-cli` |
-| Total | 182 | 227 passing | `npm run test:all` |
+| Total | 195 | 240 passing | `npm run test:all` |
 
-Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, and pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back and AuditorAccess bytecode recording.
+Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape.
 
 ## Builds
 
