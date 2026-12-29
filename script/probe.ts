@@ -37,7 +37,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { network } from 'hardhat';
 import { createPublicClient, http } from 'viem';
-import { bscTestnet as viemBscTestnet } from 'viem/chains';
+import { bscTestnet as viemBscTestnet, sepolia as viemSepolia } from 'viem/chains';
 import {
   CONTRACT_SETTERS,
   assertReceiptSuccess,
@@ -232,15 +232,29 @@ async function main(): Promise<void> {
 
   // SDK client exactly as app/lib/fhe.ts builds it.
   async function fhevmClient(): Promise<any> {
-    const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet }] =
+    const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet, sepolia }] =
       await Promise.all([import('@fhevm/sdk/viem'), import('@fhevm/sdk/chains')]);
     if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
+    // Chain 97 has no KMSGeneration contract, so key verification runs
+    // against Sepolia, same relayer and gateway. See AUDIT finding 47.
     return createFhevmClient({
       publicClient: createPublicClient({
         chain: viemBscTestnet,
         transport: http(process.env.BSC_TESTNET_RPC_URL ?? undefined),
       }) as any,
       chain: bscTestnet,
+      options: {
+        keyVerification: {
+          chain: sepolia,
+          client: createPublicClient({
+            chain: viemSepolia,
+            transport: http(
+              process.env.SEPOLIA_RPC_URL ??
+                'https://ethereum-sepolia-rpc.publicnode.com',
+            ),
+          }),
+        },
+      },
     });
   }
   async function encryptFor(contractAddress: string, value: bigint) {

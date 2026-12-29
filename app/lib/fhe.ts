@@ -5,7 +5,7 @@
 // The sender is always the signed in embedded wallet. Zama binds the
 // encrypted input proof to the contract and the sending address.
 import { createPublicClient, http, type PublicClient } from "viem";
-import { bscTestnet as viemBscTestnet } from "viem/chains";
+import { bscTestnet as viemBscTestnet, sepolia as viemSepolia } from "viem/chains";
 
 export type EncryptedInput = {
   encryptedValues: readonly string[];
@@ -20,14 +20,29 @@ export function publicClient(rpcUrl?: string | null): PublicClient {
 }
 
 async function fhevmClient(rpcUrl?: string | null) {
-  const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet }] =
+  const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet, sepolia }] =
     await Promise.all([import("@fhevm/sdk/viem"), import("@fhevm/sdk/chains")]);
   // The SDK refuses to build a client until runtime config is set once.
   // Empty config everywhere: a second differing call throws.
   if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
+  // Chain 97 has no KMSGeneration contract, so the SDK verifies the FHE
+  // public key and CRS against Sepolia, which shares the same relayer
+  // and gateway. Without keyVerification client creation throws.
   return createFhevmClient({
     publicClient: publicClient(rpcUrl),
     chain: bscTestnet,
+    options: {
+      keyVerification: {
+        chain: sepolia,
+        client: createPublicClient({
+          chain: viemSepolia,
+          transport: http(
+            process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL ??
+              "https://ethereum-sepolia-rpc.publicnode.com",
+          ),
+        }),
+      },
+    },
   });
 }
 

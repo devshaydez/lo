@@ -11,7 +11,7 @@ import {
   type PublicClient,
   type WalletClient,
 } from "viem";
-import { bscTestnet, hardhat } from "viem/chains";
+import { bscTestnet, hardhat, sepolia as viemSepolia } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import type { KeeperConfig } from "./config.js";
 import type { ChainClient, PublicDecryption, ScheduleInfo } from "./keeper.js";
@@ -194,12 +194,26 @@ export class ViemChainClient implements ChainClient {
     try {
       const [
         { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig },
-        { bscTestnet: fhevmBscTestnet },
+        { bscTestnet: fhevmBscTestnet, sepolia },
       ] = await Promise.all([import("@fhevm/sdk/viem"), import("@fhevm/sdk/chains")]);
       if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
+      // Chain 97 has no KMSGeneration contract, so key verification runs
+      // against Sepolia, same relayer and gateway. See AUDIT finding 47.
       const client: any = createFhevmClient({
         publicClient: this.publicClient,
         chain: fhevmBscTestnet,
+        options: {
+          keyVerification: {
+            chain: sepolia,
+            client: createPublicClient({
+              chain: viemSepolia,
+              transport: http(
+                this.config.sepoliaRpcUrl ??
+                  "https://ethereum-sepolia-rpc.publicnode.com",
+              ),
+            }),
+          },
+        },
       });
       const result = await client.decryptPublicValuesWithSignatures({
         encryptedValues: handles,

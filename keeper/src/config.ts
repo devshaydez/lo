@@ -4,6 +4,7 @@
 export type KeeperConfig = {
   chainId: number;
   rpcUrl: string | null;
+  sepoliaRpcUrl: string | null;
   allowTestnet: boolean;
   killSwitchEnv: boolean;
   killSwitchFile: string | null;
@@ -74,6 +75,7 @@ export function parseConfig(env: Record<string, string | undefined>): KeeperConf
   return {
     chainId,
     rpcUrl: env.BSC_TESTNET_RPC_URL ?? null,
+    sepoliaRpcUrl: env.SEPOLIA_RPC_URL ?? null,
     allowTestnet: env.LO_KEEPER_ALLOW_TESTNET === "shay-approved",
     killSwitchEnv: env.LO_KEEPER_KILL === "1" || env.LO_KEEPER_KILL === "true",
     killSwitchFile: env.LO_KEEPER_KILL_FILE ?? null,
