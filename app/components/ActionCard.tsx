@@ -1,15 +1,23 @@
 "use client";
 import { useState } from "react";
 import type { ContractAction } from "../lib/contracts";
+import { requiredContracts } from "../lib/contracts";
 import { explorerTxUrl, type AppConfig } from "../lib/config";
 import { VisibilityPanel } from "./VisibilityPanel";
 import { useLoWallet } from "./wallet-context";
 
+type BatchResult = {
+  index: number;
+  rows: number;
+  txHash: string | null;
+  error: string | null;
+};
+
 type State =
   | { kind: "idle" }
-  | { kind: "working"; message: string }
-  | { kind: "done"; txHash: string }
-  | { kind: "error"; message: string };
+  | { kind: "working"; message: string; done: number; total: number }
+  | { kind: "done"; summary: string; txHashes: string[]; batches?: BatchResult[] }
+  | { kind: "error"; message: string; txHashes: string[]; batches?: BatchResult[] };
 
 export function ActionCard({
   action,
@@ -20,32 +28,70 @@ export function ActionCard({
 }) {
   const wallet = useLoWallet();
   const [state, setState] = useState<State>({ kind: "idle" });
-  const contractAddress = config.contracts[action.contract] ?? null;
-  const unavailable = !config.deployed || !contractAddress;
+  const [csv, setCsv] = useState("");
+  const missing = requiredContracts(action).filter((key) => !config.contracts[key]);
+  const bytecodeMissing = action.id === "auditor-setup" && !config.auditorAccessBytecode;
+  const unavailable = !config.deployed || missing.length > 0 || bytecodeMissing;
   const needsSignIn = !config.signInConfigured || !wallet.ready;
 
   async function submit(formData: FormData) {
     if (unavailable || needsSignIn) return;
-    setState({ kind: "working", message: "Encrypting and sending from your account." });
+    setState({ kind: "working", message: "Encrypting and sending from your account.", done: 0, total: 1 });
     try {
       const { executeContractAction } = await import("../lib/execute");
-      const txHash = await executeContractAction({
+      const fields = Object.fromEntries(formData.entries());
+      if (action.id === "pay-batch") fields["csv"] = csv;
+      const result = await executeContractAction({
         action,
-        contractAddress: contractAddress as string,
         config,
         wallet,
-        fields: Object.fromEntries(formData.entries()),
+        fields,
+        onProgress: (progress) =>
+          setState({ kind: "working", message: progress.label, done: progress.done, total: progress.total }),
       });
-      setState({ kind: "done", txHash });
+      setState({ kind: "done", summary: result.summary, txHashes: result.txHashes, batches: result.batches });
     } catch (error) {
+      const e = error as { message?: string; txHashes?: string[]; batches?: BatchResult[] };
       setState({
         kind: "error",
-        message: error instanceof Error ? error.message : "Something failed. Nothing was sent.",
+        message: e.message ?? "Something failed. Nothing was sent.",
+        txHashes: e.txHashes ?? [],
+        batches: e.batches,
       });
     }
   }
 
-  const txUrl = state.kind === "done" ? explorerTxUrl(state.txHash) : null;
+  function txLinks(hashes: string[]) {
+    if (!hashes.length) return null;
+    return (
+      <ul>
+        {hashes.map((hash) => {
+          const url = explorerTxUrl(hash);
+          return (
+            <li key={hash}>
+              {url ? <a href={url}>View transaction on BSC testnet explorer</a> : hash}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  function batchList(batches?: BatchResult[]) {
+    if (!batches?.length) return null;
+    return (
+      <ul>
+        {batches.map((batch) => (
+          <li key={batch.index}>
+            Batch {batch.index} ({batch.rows} rows): {batch.error ? `failed. ${batch.error}` : "confirmed."}{" "}
+            {batch.txHash && explorerTxUrl(batch.txHash) ? (
+              <a href={explorerTxUrl(batch.txHash) as string}>Explorer</a>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    );
+  }
 
   return (
     <article className="card">
@@ -54,10 +100,16 @@ export function ActionCard({
       <p className="contract-ref">
         Contract call: {action.contract}.{action.functionName}
       </p>
+      {action.note ? (
+        <p className="state state-error" role="alert">
+          {action.note}
+        </p>
+      ) : null}
       {unavailable ? (
         <p className="state state-unavailable" role="status">
-          Unavailable: Lo contracts are not deployed yet. This screen is ready
-          for the one approved deployment and shows no placeholder numbers.
+          {bytecodeMissing && config.deployed
+            ? "Unavailable: AuditorAccess creation bytecode is not recorded in deployments yet."
+            : "Unavailable: Lo contracts are not deployed yet. This screen is ready for the one approved deployment and shows no placeholder numbers."}
         </p>
       ) : needsSignIn ? (
         <p className="state state-unavailable" role="status">
@@ -67,42 +119,79 @@ export function ActionCard({
         </p>
       ) : null}
       <form action={submit}>
-        {action.plainInputs.map((field) => (
-          <label key={field}>
-            {field}
-            <input name={field} disabled={unavailable || needsSignIn} />
-          </label>
-        ))}
+        {action.id === "pay-batch" ? (
+          <>
+            <label>
+              Payroll CSV file (email,amount per row, split into batches of 2)
+              <input
+                type="file"
+                accept=".csv,text/csv,text/plain"
+                disabled={unavailable || needsSignIn}
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  if (file) setCsv(await file.text());
+                }}
+              />
+            </label>
+            <label>
+              Or paste CSV rows
+              <textarea
+                name="csv"
+                rows={5}
+                value={csv}
+                onChange={(event) => setCsv(event.target.value)}
+                disabled={unavailable || needsSignIn}
+              />
+            </label>
+          </>
+        ) : (
+          action.plainInputs.map((field) => (
+            <label key={field}>
+              {field}
+              <input
+                name={field}
+                type={/date|deadline/i.test(field) ? "date" : "text"}
+                disabled={unavailable || needsSignIn}
+              />
+            </label>
+          ))
+        )}
         {action.encryptedInputs.map((field) => (
           <label key={field}>
             {field} (encrypted before sending)
-            <input
-              name={`enc:${field}`}
-              inputMode="decimal"
-              disabled={unavailable || needsSignIn}
-            />
+            <input name={`enc:${field}`} inputMode="decimal" disabled={unavailable || needsSignIn} />
           </label>
         ))}
-        {action.id === "pay-batch" ? (
-          <label>
-            Payroll CSV (email,amount per row, split into batches of 2)
-            <textarea name="csv" rows={5} disabled={unavailable || needsSignIn} />
-          </label>
-        ) : null}
         <button type="submit" disabled={unavailable || needsSignIn || state.kind === "working"}>
           {state.kind === "working" ? "Working" : action.title}
         </button>
       </form>
-      {state.kind === "working" ? <p role="status">{state.message}</p> : null}
-      {state.kind === "error" ? (
-        <p className="state state-error" role="alert">
-          {state.message}
-        </p>
+      {state.kind === "working" ? (
+        <div role="status">
+          <p>{state.message}</p>
+          <progress
+            value={state.done}
+            max={Math.max(state.total, 1)}
+            aria-label={`${state.done} of ${state.total} transactions confirmed`}
+          />
+          <p>
+            {state.done} of {state.total} transactions confirmed.
+          </p>
+        </div>
       ) : null}
-      {state.kind === "done" && txUrl ? (
-        <p className="state state-done" role="status">
-          Sent. <a href={txUrl}>View transaction on BSC testnet explorer</a>
-        </p>
+      {state.kind === "error" ? (
+        <div className="state state-error" role="alert">
+          <p>{state.message}</p>
+          {batchList(state.batches)}
+          {txLinks(state.txHashes)}
+        </div>
+      ) : null}
+      {state.kind === "done" ? (
+        <div className="state state-done" role="status">
+          <p>{state.summary}</p>
+          {batchList(state.batches)}
+          {txLinks(state.txHashes)}
+        </div>
       ) : null}
       <VisibilityPanel action={action.action} />
     </article>

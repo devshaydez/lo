@@ -13,6 +13,9 @@ export type Deployments = {
   zamaInfrastructure?: Record<string, string>;
   transactions?: Array<Record<string, unknown>>;
   codeHashes?: Record<string, string>;
+  // Creation bytecode for per-payer AuditorAccess deployment from the app.
+  // Recorded by the deploy script; public data, not a secret.
+  auditorAccessBytecode?: string;
   note?: string;
 };
 
@@ -26,6 +29,7 @@ export type AppConfig = {
   zamaInfrastructure: Record<string, string>;
   codeHashes: Record<string, string>;
   transactions: Array<Record<string, unknown>>;
+  auditorAccessBytecode: string | null;
   unavailableReason: string | null;
 };
 
@@ -64,6 +68,11 @@ export function parseDeployments(raw: unknown): Deployments {
     transactions: Array.isArray(d.transactions) ? d.transactions : [],
     codeHashes:
       d.codeHashes && typeof d.codeHashes === "object" ? d.codeHashes : {},
+    auditorAccessBytecode:
+      typeof d.auditorAccessBytecode === "string" &&
+      /^0x[0-9a-fA-F]+$/.test(d.auditorAccessBytecode)
+        ? d.auditorAccessBytecode
+        : undefined,
     note: typeof d.note === "string" ? d.note : undefined,
   };
 }
@@ -91,6 +100,9 @@ export function buildConfig(
     zamaInfrastructure: deployments.zamaInfrastructure ?? {},
     codeHashes: deployments.codeHashes ?? {},
     transactions: deployments.transactions ?? [],
+    auditorAccessBytecode:
+      deployments.auditorAccessBytecode ??
+      ((env.NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE ?? "").trim() || null),
     unavailableReason: reasons.length ? reasons.join("; ") : null,
   };
 }

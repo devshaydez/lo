@@ -40,6 +40,9 @@ export interface InviteStore {
   put(invite: Invite): Promise<void>;
   getByTokenHash(tokenHash: string): Promise<Invite | null>;
   getById(id: string): Promise<Invite | null>;
+  // Most recent invite for an email, any status. Lookup callers must
+  // check status and boundWallet themselves; pending is not an account.
+  getByEmail(email: string): Promise<Invite | null>;
   list(): Promise<Invite[]>;
 }
 
@@ -59,14 +62,22 @@ export class MemoryInviteStore implements InviteStore {
     const found = this.map.get(id);
     return found ? { ...found } : null;
   }
+  async getByEmail(email: string): Promise<Invite | null> {
+    const wanted = email.trim().toLowerCase();
+    const matches = [...this.map.values()]
+      .filter((i) => i.email === wanted)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return matches.length ? { ...matches[0] } : null;
+  }
   async list(): Promise<Invite[]> {
     return [...this.map.values()].map((i) => ({ ...i }));
   }
 }
 
-// File backed dev store. Labeled as such everywhere it surfaces. A real
-// deployment should swap this for a hosted database behind the same
-// interface. The file holds token hashes only, never raw tokens or amounts.
+// File backed dev store. Labeled as such everywhere it surfaces. The
+// durable store is Postgres (lib/store.ts); this file store is an
+// explicit local development fallback only and is refused in production.
+// The file holds token hashes only, never raw tokens or amounts.
 export class FileInviteStore implements InviteStore {
   readonly label = "file dev store (single server, development only)";
   constructor(private path: string) {}
@@ -94,6 +105,13 @@ export class FileInviteStore implements InviteStore {
   }
   async getById(id: string): Promise<Invite | null> {
     return this.readAll().find((i) => i.id === id) ?? null;
+  }
+  async getByEmail(email: string): Promise<Invite | null> {
+    const wanted = email.trim().toLowerCase();
+    const matches = this.readAll()
+      .filter((i) => i.email === wanted)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return matches[0] ?? null;
   }
   async list(): Promise<Invite[]> {
     return this.readAll();
@@ -209,12 +227,11 @@ export async function createInvite(
 }
 
 // In-process bind lock: concurrent binds of one token in this server
-// instance serialise, so the one-time check cannot race. A multi-instance
-// deployment needs a database transaction behind the same interface.
-// Note: the email checked here is supplied by the client. Before live
-// use it must come from a verified Privy server session, not the request
-// body. The token itself is the secret; the email check is a second lock,
-// not authentication. See docs/AUDIT.md.
+// instance serialise, so the one-time check cannot race. The Postgres
+// store also guards the status transition in its update. The email
+// checked here must come from a verified Privy server session, never
+// from the request body; the bind route enforces that and rejects a
+// client supplied email that disagrees.
 let bindQueue: Promise<unknown> = Promise.resolve();
 
 export async function bindInvite(
@@ -257,4 +274,22 @@ async function bindInviteLocked(
 export function publicInviteView(invite: Invite): Omit<Invite, "tokenHash"> {
   const { tokenHash: _omit, ...rest } = invite;
   return rest;
+}
+
+// Email to bound wallet lookup for counterparty actions. Only a bound
+// invite counts as an account. A pending, expired or revoked invite, or
+// no invite at all, is a plain error. The address is never guessed.
+export async function lookupBoundWallet(
+  store: InviteStore,
+  email: string,
+): Promise<string> {
+  const wanted = String(email ?? "").trim().toLowerCase();
+  if (!EMAIL_RE.test(wanted)) throw new Error("Enter a valid email.");
+  const invite = await store.getByEmail(wanted);
+  if (!invite || invite.status !== "bound" || !invite.boundWallet) {
+    throw new Error(
+      `No bound account for ${wanted}. Invite them and wait for them to sign in and bind first. Nothing was sent.`,
+    );
+  }
+  return invite.boundWallet;
 }

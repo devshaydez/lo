@@ -19,6 +19,8 @@ export type VisibilityCell = {
 
 export type ActionId =
   | "fund-treasury"
+  | "unwrap"
+  | "operator-grant"
   | "pay-one"
   | "pay-batch"
   | "schedule-payment"
@@ -73,6 +75,35 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
       auditor: yes("Only if you delegated access that has not expired."),
       lender: no("Your balance or funding amount."),
       public: publicTxShape,
+    },
+  },
+
+  unwrap: {
+    action: "unwrap",
+    title: "Unwrap to test stablecoin",
+    you: "The unwrapped amount back in your account.",
+    cells: {
+      issuer: no("Your remaining confidential balance."),
+      counterparty: no("Your remaining confidential balance."),
+      auditor: yes("Only if you delegated access that has not expired."),
+      lender: no("Your remaining confidential balance."),
+      public: pub(
+        "That an unwrap happened, the address, the time and the unwrapped amount once finalised. Not your remaining balance.",
+      ),
+    },
+  },
+  "operator-grant": {
+    action: "operator-grant",
+    title: "Operator grant",
+    you: "Which Lo contract you allowed, and until when. The grant has no amount cap while live.",
+    cells: {
+      issuer: no("Your balance or amounts."),
+      counterparty: no("Your balance or amounts."),
+      auditor: yes("Only if you delegated access that has not expired."),
+      lender: no("Your balance or amounts."),
+      public: pub(
+        "That an operator grant exists, the holder and operator addresses and its expiry. Not amounts.",
+      ),
     },
   },
   "pay-one": {
@@ -203,7 +234,7 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
       auditor: yes("Only if you delegated access that has not expired."),
       lender: no("Which contractor or payer an advance belongs to."),
       public: pub(
-        "Pool solvency totals once an epoch is finalised. Not per contractor figures.",
+        "Pool lent-within-deposits flag and liquidity once an epoch is finalised. Not per contractor figures.",
       ),
     },
   },
@@ -342,13 +373,13 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
   "public-verify": {
     action: "public-verify",
     title: "Public verify page",
-    you: "Period totals, pool solvency, contract addresses and code hashes.",
+    you: "Period totals, the pool lent-within-deposits flag and liquidity, contract addresses and code hashes.",
     cells: {
       issuer: yes("The same public figures as everyone."),
       counterparty: yes("The same public figures as everyone."),
       auditor: yes("The same public figures, plus delegated books if any."),
       lender: yes("The same public figures as everyone."),
-      public: pub("Period totals and pool solvency once finalised. No line items."),
+      public: pub("Period totals, the pool lent-within-deposits flag and liquidity once finalised. No line items."),
     },
   },
 };

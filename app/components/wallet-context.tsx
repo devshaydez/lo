@@ -12,12 +12,15 @@ export type LoWallet = {
   email: string | null;
   signIn: (() => void) | null;
   signOut: (() => void) | null;
+  // to is null only for a contract deployment transaction.
   sendTransaction: ((args: {
-    to: string;
+    to: string | null;
     data: string;
     sponsor: boolean;
   }) => Promise<string>) | null;
   getSigner: (() => Promise<unknown>) | null;
+  // Privy access token for server routes that verify the session.
+  getAccessToken: (() => Promise<string | null>) | null;
 };
 
 const unavailableWallet: LoWallet = {
@@ -29,6 +32,7 @@ const unavailableWallet: LoWallet = {
   signOut: null,
   sendTransaction: null,
   getSigner: null,
+  getAccessToken: null,
 };
 
 const Ctx = createContext<LoWallet>(unavailableWallet);

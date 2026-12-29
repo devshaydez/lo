@@ -1,14 +1,11 @@
-// Server only helpers for invite and drip routes.
+// Server only helpers for invite, lookup, bind and drip routes.
+// Stores come from lib/store.ts: Postgres via DATABASE_URL, or an
+// explicit local development fallback that production refuses.
 import { timingSafeEqual } from "node:crypto";
-import { FileInviteStore, MemoryInviteStore, type InviteStore } from "./invites";
+import { getServerStores, type ServerStores } from "./store";
 
-let store: InviteStore | null = null;
-
-export function getInviteStore(): InviteStore {
-  if (store) return store;
-  const path = process.env.LO_INVITE_STORE_PATH;
-  store = path ? new FileInviteStore(path) : new MemoryInviteStore();
-  return store;
+export async function getStores(): Promise<ServerStores> {
+  return getServerStores();
 }
 
 export function adminAuthorized(request: Request): boolean {
@@ -20,36 +17,28 @@ export function adminAuthorized(request: Request): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function serverConfigured(): boolean {
+export function adminConfigured(): boolean {
   return Boolean(process.env.LO_SERVER_ADMIN_TOKEN);
 }
 
-// Small fixed window rate limiter. In memory and per server instance,
-// labeled as such. Enough to stop a drip route being drained by a loop.
-export class RateLimiter {
-  private hits = new Map<string, { count: number; windowStart: number }>();
-  constructor(
-    private limit: number,
-    private windowMs: number,
-  ) {}
-  allow(key: string, nowMs = Date.now()): boolean {
-    if (this.hits.size > 10000) {
-      for (const [k, v] of this.hits) {
-        if (nowMs - v.windowStart >= this.windowMs) this.hits.delete(k);
-      }
-    }
-    const entry = this.hits.get(key);
-    if (!entry || nowMs - entry.windowStart >= this.windowMs) {
-      this.hits.set(key, { count: 1, windowStart: nowMs });
-      return true;
-    }
-    if (entry.count >= this.limit) return false;
-    entry.count += 1;
-    return true;
-  }
+// Rate limit buckets. Limits live in the same durable store as invites,
+// so restarts and extra instances do not reset them.
+export const RATE_LIMITS = {
+  dripPerAddress: { bucket: "drip-address", limit: 3, windowMs: 24 * 3600 * 1000 },
+  dripGlobal: { bucket: "drip-global", limit: 50, windowMs: 24 * 3600 * 1000 },
+  invites: { bucket: "invites", limit: 30, windowMs: 3600 * 1000 },
+  bind: { bucket: "bind", limit: 60, windowMs: 3600 * 1000 },
+  lookup: { bucket: "lookup", limit: 120, windowMs: 3600 * 1000 },
+} as const;
+
+export async function rateLimit(
+  stores: ServerStores,
+  rule: { bucket: string; limit: number; windowMs: number },
+  key: string,
+): Promise<boolean> {
+  return stores.rateLimits.allow(rule.bucket, key, rule.limit, rule.windowMs);
 }
 
-export const dripLimiter = new RateLimiter(3, 24 * 3600 * 1000);
-export const dripGlobalLimiter = new RateLimiter(50, 24 * 3600 * 1000);
-export const inviteLimiter = new RateLimiter(30, 3600 * 1000);
-export const bindLimiter = new RateLimiter(60, 3600 * 1000);
+export function jsonError(message: string, status: number): Response {
+  return Response.json({ error: message }, { status });
+}

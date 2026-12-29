@@ -103,7 +103,7 @@ export async function userDecryptHandles(args: {
   return values as unknown[];
 }
 
-// Public decryption for period totals and pool solvency once a close has
+// Public decryption for period totals and pool epoch snapshots once a close has
 // made those handles publicly decryptable. No permit needed.
 export async function publicDecryptHandles(args: {
   handles: string[];
@@ -115,4 +115,35 @@ export async function publicDecryptHandles(args: {
     encryptedValues: args.handles,
   });
   return values as unknown[];
+}
+
+// Public decryption with the KMS signatures a finalize call needs
+// (period totals, epoch snapshots, award, unwrap). Returns the clear
+// values plus the abi encoded cleartexts and decryption proof exactly as
+// the contracts verify them.
+export type PublicDecryption = {
+  clearValues: unknown[];
+  abiEncodedCleartexts: string;
+  decryptionProof: string;
+};
+
+export async function publicDecryptWithProof(args: {
+  handles: string[];
+  rpcUrl?: string | null;
+}): Promise<PublicDecryption> {
+  if (!args.handles.length) throw new Error("No public handles to decrypt.");
+  const client: any = await fhevmClient(args.rpcUrl);
+  const result = await client.decryptPublicValuesWithSignatures({
+    encryptedValues: args.handles,
+  });
+  const clearValues = (result.clearValues as unknown[]).map((v) =>
+    v && typeof v === "object" && "value" in (v as Record<string, unknown>)
+      ? (v as Record<string, unknown>).value
+      : v,
+  );
+  return {
+    clearValues,
+    abiEncodedCleartexts: result.checkSignaturesArgs.abiEncodedCleartexts as string,
+    decryptionProof: result.checkSignaturesArgs.decryptionProof as string,
+  };
 }

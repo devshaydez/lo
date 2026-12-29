@@ -8,7 +8,7 @@ export default function ContractorPage() {
       title="Contractor"
       intro="Your balance, running total, advance limit and repayment state are decrypted for you only. The pool and your payer do not see your advance figure."
       config={config}
-      actionIds={["advance", "invoice-issue", "invoice-advance", "income-proof", "submit-bid"]}
+      actionIds={["advance", "invoice-issue", "invoice-advance", "invoice-close", "invoice-cancel", "income-proof", "income-proof-revoke", "submit-bid", "unwrap"]}
       readPanels={[
         { title: "Balance", description: "Your confidential balance, decrypted for you after sign in.", action: "contractor-balance", unavailableText: "Unavailable: contracts are not deployed yet, so there is no balance to decrypt." },
         { title: "Running total and advance limit", description: "Running total per payer and the advance limit derived from it, decrypted locally for you.", action: "contractor-balance", unavailableText: "Unavailable: contracts are not deployed yet, so there is no running total or limit." },

@@ -37,12 +37,18 @@ export function InviteBind({ config }: { config: AppConfig }) {
   async function bind() {
     setError(null);
     try {
+      const accessToken = wallet.getAccessToken ? await wallet.getAccessToken() : null;
+      if (!accessToken) throw new Error("Sign in again so the server can verify your session.");
       const response = await fetch("/api/invites/bind", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+        },
+        // No email in the body: the server takes it from the verified
+        // Privy session.
         body: JSON.stringify({
           token,
-          email: wallet.email,
           walletAddress: wallet.senderAddress,
         }),
       });

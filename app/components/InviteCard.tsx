@@ -2,8 +2,10 @@
 import { useState } from "react";
 import type { AppConfig } from "../lib/config";
 import { VisibilityPanel } from "./VisibilityPanel";
+import { useLoWallet } from "./wallet-context";
 
 export function InviteCard({ config }: { config: AppConfig }) {
+  const wallet = useLoWallet();
   const [state, setState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -15,15 +17,19 @@ export function InviteCard({ config }: { config: AppConfig }) {
     const body: Record<string, unknown> = {
       email: String(formData.get("email") ?? ""),
       role,
-      invitedBy: "payer",
     };
     if (role === "accountant" && expiryText) {
       body.accountantExpiry = Math.floor(new Date(expiryText).getTime() / 1000);
     }
     try {
+      const token = wallet.getAccessToken ? await wallet.getAccessToken() : null;
+      if (!token) throw new Error("Sign in with email or Google first, so the server can verify your session.");
       const response = await fetch("/api/invites", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(body),
       });
       const data = await response.json();

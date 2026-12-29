@@ -1,0 +1,438 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  MemoryInviteStore,
+  createInvite,
+  lookupBoundWallet,
+} from "../lib/invites";
+import {
+  MemoryRateLimitStore,
+  PostgresInviteStore,
+  PostgresRateLimitStore,
+  resetServerStoresForTests,
+  selectStores,
+  type QueryFn,
+} from "../lib/store";
+import {
+  PrivyAuthError,
+  resetPrivyJwksCacheForTests,
+  verifyPrivySession,
+  type FetchFn,
+} from "../lib/privy-server";
+import { runDrip } from "../lib/drip";
+
+const WALLET = "0x1111111111111111111111111111111111111111";
+
+describe("durable store fallback rules", () => {
+  it("production without DATABASE_URL refuses process memory", () => {
+    expect(() => selectStores({ NODE_ENV: "production" })).toThrow("DATABASE_URL");
+    expect(() =>
+      selectStores({ NODE_ENV: "production", LO_ALLOW_LOCAL_DEV_STORE: "1" }),
+    ).toThrow("DATABASE_URL");
+  });
+
+  it("development without the explicit flag refuses", () => {
+    expect(() => selectStores({ NODE_ENV: "development" })).toThrow(
+      "LO_ALLOW_LOCAL_DEV_STORE=1",
+    );
+  });
+
+  it("explicit local dev store warns loudly and is not durable", () => {
+    const warnings: string[] = [];
+    const stores = selectStores(
+      { NODE_ENV: "development", LO_ALLOW_LOCAL_DEV_STORE: "1" },
+      { warn: (m) => warnings.push(m) },
+    );
+    expect(stores.durable).toBe(false);
+    expect(stores.invites.label).toContain("development only");
+    expect(warnings.join(" ")).toContain("local development store only");
+  });
+
+  it("DATABASE_URL selects Postgres stores", () => {
+    const query: QueryFn = async () => ({ rows: [] });
+    const stores = selectStores(
+      { NODE_ENV: "production", DATABASE_URL: "postgres://example.invalid/lo" },
+      { query },
+    );
+    expect(stores.durable).toBe(true);
+    expect(stores.invites).toBeInstanceOf(PostgresInviteStore);
+    expect(stores.rateLimits).toBeInstanceOf(PostgresRateLimitStore);
+  });
+});
+
+describe("postgres invite and rate limit stores", () => {
+  it("invite put and getByEmail round trip through SQL parameters", async () => {
+    const calls: Array<{ text: string; params?: unknown[] }> = [];
+    const row = {
+      id: "abc",
+      email: "a@example.com",
+      role: "contractor",
+      invited_by: "payer@example.com",
+      token_hash: "ff".repeat(32),
+      created_at: 1000,
+      expires_at: 2000,
+      accountant_expiry: null,
+      status: "bound",
+      bound_wallet: WALLET,
+      bound_at: 1500,
+    };
+    const query: QueryFn = async (text, params) => {
+      calls.push({ text, params });
+      return { rows: text.startsWith("select") ? [row] : [] };
+    };
+    const store = new PostgresInviteStore(query);
+    const found = await store.getByEmail("A@Example.com");
+    expect(found?.boundWallet).toBe(WALLET);
+    expect(calls[0].params).toEqual(["a@example.com"]);
+    await store.put(found!);
+    expect(calls[1].text).toContain("insert into lo_invites");
+    expect(calls[1].params).toContain(WALLET);
+  });
+
+  it("rate limit upsert count decides, per bucket and window", async () => {
+    let count = 0;
+    const query: QueryFn = async () => {
+      count += 1;
+      return { rows: [{ count }] };
+    };
+    const limits = new PostgresRateLimitStore(query);
+    expect(await limits.allow("drip-address", WALLET, 2, 1000, 5000)).toBe(true);
+    expect(await limits.allow("drip-address", WALLET, 2, 1000, 5000)).toBe(true);
+    expect(await limits.allow("drip-address", WALLET, 2, 1000, 5000)).toBe(false);
+  });
+
+  it("memory rate limiter enforces its window", async () => {
+    const limits = new MemoryRateLimitStore();
+    expect(await limits.allow("b", "k", 1, 1000, 0)).toBe(true);
+    expect(await limits.allow("b", "k", 1, 1000, 10)).toBe(false);
+    expect(await limits.allow("b", "k", 1, 1000, 2000)).toBe(true);
+  });
+});
+
+describe("email lookup from invite records", () => {
+  it("only a bound invite resolves", async () => {
+    const store = new MemoryInviteStore();
+    await expect(lookupBoundWallet(store, "a@example.com")).rejects.toThrow(
+      "No bound account",
+    );
+    const { token } = await createInvite(store, {
+      email: "a@example.com",
+      role: "contractor",
+      invitedBy: "payer",
+      nowSeconds: 1000,
+    });
+    await expect(lookupBoundWallet(store, "a@example.com")).rejects.toThrow(
+      "No bound account",
+    );
+    const { bindInvite } = await import("../lib/invites");
+    await bindInvite(store, {
+      token,
+      email: "a@example.com",
+      walletAddress: WALLET,
+      nowSeconds: 1001,
+    });
+    await expect(lookupBoundWallet(store, "A@example.com")).resolves.toBe(WALLET);
+  });
+});
+
+describe("privy session verification", () => {
+  beforeEach(() => resetPrivyJwksCacheForTests());
+
+  async function signedToken(payload: Record<string, unknown>) {
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value)).toString("base64url");
+    const signingInput = `${encode({ alg: "ES256", kid: "test-key", typ: "JWT" })}.${encode(payload)}`;
+    const signature = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      pair.privateKey,
+      new TextEncoder().encode(signingInput),
+    );
+    const token = `${signingInput}.${Buffer.from(signature).toString("base64url")}`;
+    const fetchFn: FetchFn = async (url) => {
+      if (url.endsWith("/jwks.json")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ keys: [{ ...jwk, kid: "test-key" }] }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          linked_accounts: [
+            { type: "email", address: "Person@Example.com" },
+            { type: "wallet", address: WALLET },
+          ],
+        }),
+      };
+    };
+    return { token, fetchFn };
+  }
+
+  it("verifies signature and takes email and wallet from the profile", async () => {
+    const now = 1_800_000_000;
+    const { token, fetchFn } = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "did:privy:user1",
+      exp: now + 3600,
+    });
+    const session = await verifyPrivySession(
+      new Request("http://localhost/api", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      { NODE_ENV: "production", PRIVY_APP_ID: "app-1", PRIVY_APP_SECRET: "secret" },
+      { fetchFn, nowSeconds: now },
+    );
+    expect(session.email).toBe("person@example.com");
+    expect(session.walletAddresses).toEqual([WALLET]);
+    expect(session.devFallback).toBe(false);
+  });
+
+  it("rejects expired, wrong audience and missing tokens", async () => {
+    const now = 1_800_000_000;
+    const env = { NODE_ENV: "production", PRIVY_APP_ID: "app-1", PRIVY_APP_SECRET: "s" };
+    const expired = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "u",
+      exp: now - 1,
+    });
+    await expect(
+      verifyPrivySession(
+        new Request("http://localhost", {
+          headers: { authorization: `Bearer ${expired.token}` },
+        }),
+        env,
+        { fetchFn: expired.fetchFn, nowSeconds: now },
+      ),
+    ).rejects.toThrow("expired");
+    await expect(
+      verifyPrivySession(new Request("http://localhost"), env, { nowSeconds: now }),
+    ).rejects.toThrow("verified Privy session is required");
+  });
+
+  it("fails closed in production when the app secret is unset", async () => {
+    const error = await verifyPrivySession(new Request("http://localhost"), {
+      NODE_ENV: "production",
+      PRIVY_APP_ID: "app-1",
+      LO_ALLOW_LOCAL_DEV_AUTH: "1",
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(PrivyAuthError);
+    expect(error.status).toBe(503);
+  });
+
+  it("local dev auth works only outside production with the explicit flag", async () => {
+    const session = await verifyPrivySession(
+      new Request("http://localhost", {
+        headers: { "x-lo-dev-email": "dev@example.com", "x-lo-dev-wallet": WALLET },
+      }),
+      { NODE_ENV: "development", LO_ALLOW_LOCAL_DEV_AUTH: "1" },
+    );
+    expect(session.email).toBe("dev@example.com");
+    expect(session.devFallback).toBe(true);
+  });
+});
+
+describe("drip guards", () => {
+  const env = {
+    LO_DRIP_ALLOW_TESTNET: "shay-approved",
+    LO_FAUCET_PRIVATE_KEY: "test-key-not-real",
+    BSC_TESTNET_RPC_URL: "http://localhost:8545",
+  };
+  const session = {
+    userId: "u1",
+    email: "a@example.com",
+    walletAddresses: [WALLET],
+    devFallback: false,
+  };
+
+  function stores() {
+    return selectStores(
+      { NODE_ENV: "development", LO_ALLOW_LOCAL_DEV_STORE: "1" },
+      { warn: () => undefined },
+    );
+  }
+
+  it("refuses a recipient with an existing balance", async () => {
+    let sent = false;
+    const result = await runDrip({
+      env,
+      session,
+      address: WALLET,
+      stores: stores(),
+      deps: {
+        getBalance: async () => 1n,
+        sendDrip: async () => {
+          sent = true;
+          return "0x" + "a".repeat(64);
+        },
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toMatchObject({ ok: false, status: 409 });
+    expect(sent).toBe(false);
+  });
+
+  it("refuses a recipient outside the verified session wallets", async () => {
+    const result = await runDrip({
+      env,
+      session,
+      address: "0x2222222222222222222222222222222222222222",
+      stores: stores(),
+      deps: {
+        getBalance: async () => 0n,
+        sendDrip: async () => "0x" + "a".repeat(64),
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it("refuses when the approval flag is off", async () => {
+    const result = await runDrip({
+      env: { ...env, LO_DRIP_ALLOW_TESTNET: "" },
+      session,
+      address: WALLET,
+      stores: stores(),
+      deps: {
+        getBalance: async () => 0n,
+        sendDrip: async () => "0x" + "a".repeat(64),
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toMatchObject({ ok: false, status: 503 });
+  });
+
+  it("sends once to an empty session wallet and asserts the receipt", async () => {
+    const result = await runDrip({
+      env,
+      session,
+      address: WALLET,
+      stores: stores(),
+      deps: {
+        getBalance: async () => 0n,
+        sendDrip: async () => "0x" + "b".repeat(64),
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toEqual({ ok: true, hash: "0x" + "b".repeat(64) });
+  });
+});
+
+describe("invite bind takes email from the verified session", () => {
+  const savedEnv = { ...process.env };
+
+  beforeEach(() => {
+    resetServerStoresForTests();
+    process.env.NODE_ENV = "development";
+    process.env.LO_ALLOW_LOCAL_DEV_STORE = "1";
+    process.env.LO_ALLOW_LOCAL_DEV_AUTH = "1";
+    delete process.env.DATABASE_URL;
+    delete process.env.PRIVY_APP_ID;
+    delete process.env.PRIVY_APP_SECRET;
+    delete process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  });
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+    resetServerStoresForTests();
+  });
+
+  async function seedInvite() {
+    const { getStores } = await import("../lib/server");
+    const stores = await getStores();
+    const { token } = await createInvite(stores.invites, {
+      email: "invitee@example.com",
+      role: "contractor",
+      invitedBy: "payer@example.com",
+    });
+    return token;
+  }
+
+  it("rejects a client supplied email that disagrees with the session", async () => {
+    const token = await seedInvite();
+    const { POST } = await import("../app/api/invites/bind/route");
+    const response = await POST(
+      new Request("http://localhost/api/invites/bind", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-lo-dev-email": "invitee@example.com",
+          "x-lo-dev-wallet": WALLET,
+        },
+        body: JSON.stringify({ token, email: "attacker@example.com", walletAddress: WALLET }),
+      }),
+    );
+    expect(response.status).toBe(400);
+    const data = await response.json();
+    expect(data.error).toContain("does not match your verified sign-in email");
+  });
+
+  it("binds with the session email when the client sends none", async () => {
+    const token = await seedInvite();
+    const { POST } = await import("../app/api/invites/bind/route");
+    const response = await POST(
+      new Request("http://localhost/api/invites/bind", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-lo-dev-email": "invitee@example.com",
+          "x-lo-dev-wallet": WALLET,
+        },
+        body: JSON.stringify({ token, walletAddress: WALLET }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.invite.status).toBe("bound");
+    expect(data.invite.email).toBe("invitee@example.com");
+    expect(data.invite.boundWallet).toBe(WALLET);
+  });
+
+  it("lookup route resolves bound emails and plainly refuses unknown ones", async () => {
+    const token = await seedInvite();
+    const { POST: bind } = await import("../app/api/invites/bind/route");
+    await bind(
+      new Request("http://localhost/api/invites/bind", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-lo-dev-email": "invitee@example.com",
+          "x-lo-dev-wallet": WALLET,
+        },
+        body: JSON.stringify({ token, walletAddress: WALLET }),
+      }),
+    );
+    const { POST: lookup } = await import("../app/api/invites/lookup/route");
+    const headers = {
+      "content-type": "application/json",
+      "x-lo-dev-email": "payer@example.com",
+      "x-lo-dev-wallet": WALLET,
+    };
+    const found = await lookup(
+      new Request("http://localhost/api/invites/lookup", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ email: "invitee@example.com" }),
+      }),
+    );
+    expect(found.status).toBe(200);
+    expect((await found.json()).walletAddress).toBe(WALLET);
+    const missing = await lookup(
+      new Request("http://localhost/api/invites/lookup", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ email: "ghost@example.com" }),
+      }),
+    );
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).error).toContain("No bound account");
+  });
+});
