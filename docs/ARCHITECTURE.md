@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 198 source, 243 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 201 source, 246 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.

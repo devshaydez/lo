@@ -8,7 +8,7 @@ npm run verify
 
 That command checks deployments.json against the chain. Right now it reports the honest pre-deployment state: Lo is built and tested locally, deployment is pending Shay audit and approval, and nothing is live yet.
 
-Status: contracts C1 to C10, role app, keeper, leak audit and verify CLI are built, and the pre-deploy audit fixes are in: pro-rata lender fee shares, invoice ceiling and retry, lent-within-deposits epoch snapshot with liquidity and accrued fees, app execution for every action, durable Postgres invite and rate-limit store, staged probe and required renounce. 243 tests pass across four suites (198 source cases, loop cases expand), the app builds with no env set, and CI runs everything on each push. There is no live demo yet. Deadline 15 January 2027, 23:59 UTC, target submission 14 January 2027. Built for the BNB Privacy Hackathon, Zama track.
+Status: contracts C1 to C10, role app, keeper, leak audit and verify CLI are built, and the pre-deploy audit fixes are in: pro-rata lender fee shares, invoice ceiling and retry, lent-within-deposits epoch snapshot with liquidity and accrued fees, app execution for every action, durable Postgres invite and rate-limit store, staged probe and required renounce. 246 tests pass across four suites (201 source cases, loop cases expand), the app builds with no env set, and CI runs everything on each push. There is no live demo yet. Deadline 15 January 2027, 23:59 UTC, target submission 14 January 2027. Built for the BNB Privacy Hackathon, Zama track.
 
 ## What Lo does
 
@@ -20,7 +20,7 @@ Trust limit, stated plainly: the advance is only safe if the payer actually pays
 
 ## Evidence today, local only
 
-- 102 contract and deploy script tests in the local FHE mock, including invariant tests, Phase 7 audit regression tests, pre-deploy audit regression tests for fee shares, invoice ceiling and retry, epoch snapshot and renounce, and re-audit regression tests for the lender freeze removal, close epoch guard and mulDiv probe, and decision approval tests for the approved ceiling defaults and gas wallet preflight. `npm test`
+- 105 contract and deploy script tests in the local FHE mock, including invariant tests, Phase 7 audit regression tests, pre-deploy audit regression tests for fee shares, invoice ceiling and retry, epoch snapshot and renounce, and re-audit regression tests for the lender freeze removal, close epoch guard and mulDiv probe, decision approval tests for the approved ceiling defaults and gas wallet preflight, and chain-only probe tests. `npm test`
 - 107 app tests, 22 keeper tests, 12 leak audit and verify CLI tests. `npm run test:all`
 - App builds with no env set, 14 routes, honest unavailable states instead of placeholder numbers. `npm run build:app`
 - Self-audit, pre-deploy audit and re-audit fixes, residual risks, trust table and the staged deploy sequence (fix, probe, deploy, verify, end to end, renounce with the e2e approval flag): [docs/AUDIT.md](docs/AUDIT.md). Decisions Shay approved on 2026-12-29 before renounce, including both ceilings at 1,000,000 test USDT per contractor: [docs/DECISIONS.md](docs/DECISIONS.md)

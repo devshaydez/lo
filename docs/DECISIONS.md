@@ -77,6 +77,19 @@ error at both amounts, which is the step the app approval covers, and
 no amount cap error appeared. The app amount input has no cap below
 realistic demo amounts. A big demo can mint and wrap in one pass each.
 
+## Probe order: chain steps before Privy steps
+
+Shay approved running the probe on 2026-12-29 before the Privy app
+exists. Chain-only mode (`LO_PROBE_CHAIN_ONLY=shay-approved`, with the
+probe approval flag still required) runs chain steps 3 to 8 now and
+records the Privy sign-in and drip steps as pending, never passed.
+The holder wallet is auto-funded with 100,000 micro units of test
+cUSDCMock when it has no balance handle, mint, approve and wrap each
+receipt confirmed and recorded, and a holder with zero tBNB refuses
+before any transaction. Once the Privy app exists, a rerun without
+the chain-only flag passes steps 1 and 2. They remain required before
+the full deploy.
+
 ## How approval is enforced
 
 Shay approved the values above on 2026-12-29 and still confirms the
