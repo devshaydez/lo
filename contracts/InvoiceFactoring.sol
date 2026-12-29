@@ -62,6 +62,12 @@ contract InvoiceFactoring is LoBase {
     address public router;
     uint64 public advanceRateBps;
 
+    /// @notice True once the owner has set the encrypted ceiling. The
+    /// deploy script read-back asserts this instead of trusting the
+    /// recorded setCeiling transaction. The ceiling value itself stays
+    /// encrypted; only the fact that one was set is public.
+    bool public ceilingSet;
+
     euint64 private _liquidity;
     euint64 private _totalDeposited;
     euint64 private _totalOutstanding;
@@ -124,6 +130,7 @@ contract InvoiceFactoring is LoBase {
     function setCeiling(externalEuint64 ceilingInput, bytes calldata inputProof) external onlyOwner {
         _ceiling = FHE.fromExternal(ceilingInput, inputProof);
         _grant64(_ceiling, owner);
+        ceilingSet = true;
         emit CeilingSet(msg.sender);
     }
 

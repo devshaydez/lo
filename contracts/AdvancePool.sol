@@ -44,8 +44,8 @@ import {IPayrollRouterView} from "./interfaces/ILo.sol";
 /// Repayment waterfall: the router asks quoteRepay for the split, moves
 /// the tokens, then calls confirmRepay with what actually moved, so an
 /// underfunded payment cannot reduce outstanding without paying.
-/// Epoch close marks total outstanding, total deposited and liquidity
-/// publicly decryptable. Finalize verifies the KMS proof in a second
+/// Epoch close marks total outstanding, total deposited, liquidity and
+/// cumulative accrued fees publicly decryptable. Finalize verifies the KMS proof in a second
 /// transaction and stores the plaintext totals plus lentWithinDeposits,
 /// which measures only whether gross outstanding fits inside net
 /// deposits. It cannot detect a default: a payer who stops paying
@@ -61,6 +61,12 @@ contract AdvancePool is LoBase {
 
     uint64 public multiplier;
     uint64 public feeBps;
+
+    /// @notice True once the owner has set the encrypted ceiling. The
+    /// deploy script read-back asserts this instead of trusting the
+    /// recorded setCeiling transaction. The ceiling value itself stays
+    /// encrypted; only the fact that one was set is public.
+    bool public ceilingSet;
 
     /// @notice Fee index scale. Index movement of FEE_INDEX_SCALE means
     /// one unit of fees per unit of deposits.
@@ -168,6 +174,7 @@ contract AdvancePool is LoBase {
     function setCeiling(externalEuint64 ceilingInput, bytes calldata inputProof) external onlyOwner {
         _ceiling = FHE.fromExternal(ceilingInput, inputProof);
         _grant64(_ceiling, owner);
+        ceilingSet = true;
         emit CeilingSet(msg.sender);
     }
 

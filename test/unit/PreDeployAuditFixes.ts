@@ -508,3 +508,32 @@ void describe('Finding 4 contract side: renounce ownership', async function () {
     assert.equal(info[0], true);
   });
 });
+
+void describe('ceilingSet flag for deploy read-back', async function () {
+  const connection = await connect();
+
+  void it('AdvancePool and InvoiceFactoring report false before setCeiling and true after', async function () {
+    const ctx = await deployLo(connection);
+    const { viem } = connection;
+    // Fresh instances, because deployLo already set both ceilings.
+    const pool = await viem.deployContract('AdvancePool', [ctx.token.address, 2n, 500n]);
+    const factoring = await viem.deployContract('InvoiceFactoring', [ctx.token.address, 8000n]);
+    assert.equal(await pool.read.ceilingSet(), false);
+    assert.equal(await factoring.read.ceilingSet(), false);
+
+    const poolCeiling = await enc64(ctx, pool.address, ctx.owner, 1_000_000n);
+    await pool.write.setCeiling([poolCeiling.externalEuint64, poolCeiling.inputProof]);
+    const factoringCeiling = await enc64(ctx, factoring.address, ctx.owner, 1_000_000n);
+    await factoring.write.setCeiling([factoringCeiling.externalEuint64, factoringCeiling.inputProof]);
+    assert.equal(await pool.read.ceilingSet(), true);
+    assert.equal(await factoring.read.ceilingSet(), true);
+
+    // Replacing the ceiling keeps the flag true.
+    const raised = await enc64(ctx, pool.address, ctx.owner, 2_000_000n);
+    await pool.write.setCeiling([raised.externalEuint64, raised.inputProof]);
+    assert.equal(await pool.read.ceilingSet(), true);
+    // The wired instances from deployLo report true as well.
+    assert.equal(await ctx.pool.read.ceilingSet(), true);
+    assert.equal(await ctx.factoring.read.ceilingSet(), true);
+  });
+});
