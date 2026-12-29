@@ -15,6 +15,7 @@
 // per batch results with partial failures named.
 import {
   concatHex,
+  decodeEventLog,
   encodeAbiParameters,
   encodeFunctionData,
   parseUnits,
@@ -37,6 +38,8 @@ import {
   FN,
   OPERATOR_TARGETS,
   isSameExpiryError,
+  periodClosedEvent,
+  unwrapRequestedEvent,
   usdcMockAbi,
 } from "./abi-names";
 
@@ -54,9 +57,18 @@ const ABI_BY_CONTRACT: Record<string, unknown> = {
   usdcMock: usdcMockAbi,
 };
 
+export type ReceiptLog = {
+  address: string;
+  topics: string[];
+  data: string;
+};
+
 export type Receipt = {
   status: "success" | "reverted";
   contractAddress?: string | null;
+  // Real receipt logs, carried through so finalisation steps read the
+  // request or period id the chain actually recorded.
+  logs?: ReceiptLog[];
 };
 
 export type BatchResult = {
@@ -146,7 +158,15 @@ function defaultDeps(config: AppConfig, wallet: LoWallet): ExecuteDeps {
       const receipt = await client.waitForTransactionReceipt({
         hash: txHash as `0x${string}`,
       });
-      return { status: receipt.status, contractAddress: receipt.contractAddress };
+      return {
+        status: receipt.status,
+        contractAddress: receipt.contractAddress,
+        logs: receipt.logs.map((log) => ({
+          address: log.address,
+          topics: [...log.topics],
+          data: log.data,
+        })),
+      };
     },
     readContract: async ({ address, contract, functionName, args }) =>
       client.readContract({
@@ -217,6 +237,30 @@ function tierValue(value: FormDataEntryValue | undefined): number {
     throw new Error("Enter tier as a whole number from 0 to 255.");
   }
   return Number(text);
+}
+
+// Decode one named event from a real receipt, restricted to logs from
+// the expected contract. Returns null when the event is absent or no
+// log decodes, so callers decide the fallback instead of guessing.
+export function receiptEventArgs(
+  receipt: Receipt,
+  contractAddress: string,
+  event: typeof unwrapRequestedEvent | typeof periodClosedEvent,
+): Record<string, unknown> | null {
+  for (const log of receipt.logs ?? []) {
+    if (log.address.toLowerCase() !== contractAddress.toLowerCase()) continue;
+    try {
+      const decoded = decodeEventLog({
+        abi: [event] as never,
+        topics: log.topics as never,
+        data: log.data as `0x${string}`,
+      }) as unknown as { eventName: string; args: Record<string, unknown> };
+      if (decoded.eventName === event.name) return decoded.args;
+    } catch {
+      // A different event from the same contract. Keep looking.
+    }
+  }
+  return null;
 }
 
 function emailValue(value: FormDataEntryValue | undefined, field: string): string {
@@ -351,24 +395,26 @@ export async function executeContractAction(args: {
       const enc = await encryptFor(token, [
         { type: "euint64", value: amountToMicro(fields["enc:amount"], "amount") },
       ]);
-      const requestId = await deps.simulate({
-        address: token,
-        contract: "token",
-        functionName: FN.unwrap,
-        args: [sender, sender, enc.encryptedValues[0], enc.inputProof],
-        account: sender,
-      });
-      if (typeof requestId !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(requestId)) {
-        throw new Error("The unwrap request handle could not be read, so nothing was sent.");
-      }
       args.onProgress?.({ done: 0, total: 2, label: "Requesting unwrap" });
-      await send(
+      const receipt = await send(
         "token",
         token,
         FN.unwrap,
         [sender, sender, enc.encryptedValues[0], enc.inputProof],
         "Unwrap request",
       );
+      // The request id comes from the UnwrapRequested event in the real
+      // receipt, never from a simulation: the balance handle can change
+      // between simulate and send, and finalising a simulated id would
+      // point at a request that does not exist.
+      const eventArgs = receiptEventArgs(receipt, token, unwrapRequestedEvent);
+      const requestId = eventArgs?.unwrapAmount;
+      if (typeof requestId !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(requestId)) {
+        throw new ExecutionError(
+          "The unwrap request confirmed but its receipt carried no UnwrapRequested event, so the request id is unknown and finalisation was not attempted. No success is claimed for the finalise step.",
+          [...txHashes],
+        );
+      }
       args.onProgress?.({ done: 1, total: 2, label: "Finalising with decryption proof" });
       const decrypted = await deps.publicDecrypt([requestId]);
       const cleartext = BigInt(String(decrypted.clearValues[0] ?? "0"));
@@ -389,7 +435,14 @@ export async function executeContractAction(args: {
       const targetKey = OPERATOR_TARGETS[action.id];
       const target = addressOf(targetKey);
       const days = positiveInt(fields["operator expiry days"], "operator expiry days");
-      if (days > 366n) throw new Error("Operator expiry is capped at 366 days. Choose a shorter grant.");
+      // User-protection bound, not a contract limit: the contract takes
+      // a uint48 expiry, but an operator grant has no amount cap while
+      // live, so the form stops a grant running past 3650 days.
+      if (days > 3650n) {
+        throw new Error(
+          "Operator expiry is capped at 3650 days in this form. An operator grant has no amount cap while live, so pick an expiry you will review.",
+        );
+      }
       const until = BigInt(now) + days * 86400n;
       await send("token", addressOf("token"), FN.setOperator, [target, until], "Operator grant");
       return done(
@@ -507,7 +560,11 @@ export async function executeContractAction(args: {
       const interval = positiveInt(fields["interval seconds"], "interval seconds");
       const firstDue = dateToUnix(fields["first due date"], "first due date", now);
       const executions = positiveInt(fields["executions"], "executions");
-      if (executions > 1000n) throw new Error("Executions are capped at 1000.");
+      // The contract stores executions as uint32. That is the only
+      // bound the form mirrors.
+      if (executions > 4294967295n) {
+        throw new Error("Executions must fit the contract uint32 field, at most 4294967295.");
+      }
       const enc = await encryptFor(router, [
         { type: "euint64", value: amountToMicro(fields["enc:amount"], "amount") },
       ]);
@@ -738,18 +795,55 @@ export async function executeContractAction(args: {
 
     case "period-close": {
       const totals = addressOf("periodTotals");
-      const periodId = BigInt(
-        String(
-          await deps.readContract({
-            address: totals,
-            contract: "periodTotals",
-            functionName: FN.currentPeriodOf,
-            args: [sender],
-          }),
-        ),
-      );
       args.onProgress?.({ done: 0, total: 2, label: "Closing period" });
-      await send("periodTotals", totals, FN.closePeriod, [sender], "Close period");
+      const receipt = await send("periodTotals", totals, FN.closePeriod, [sender], "Close period");
+      // The period id comes from the PeriodClosed event in the real
+      // receipt. Reading currentPeriodOf before sending races the
+      // keeper: if the keeper closed first, this transaction closed
+      // the next period, and finalising the pre-read id would publish
+      // the wrong period.
+      const eventArgs = receiptEventArgs(receipt, totals, periodClosedEvent);
+      let periodId: bigint;
+      if (
+        eventArgs &&
+        String(eventArgs.payer ?? "").toLowerCase() === sender.toLowerCase() &&
+        (typeof eventArgs.periodId === "bigint" || typeof eventArgs.periodId === "number")
+      ) {
+        periodId = BigInt(eventArgs.periodId as bigint);
+      } else {
+        // Fallback only when the event is absent: the period this
+        // transaction closed is the one before the now-current period,
+        // and it must verify as closed and unfinalized before use.
+        const current = BigInt(
+          String(
+            await deps.readContract({
+              address: totals,
+              contract: "periodTotals",
+              functionName: FN.currentPeriodOf,
+              args: [sender],
+            }),
+          ),
+        );
+        if (current === 0n) {
+          throw new ExecutionError(
+            "The close confirmed but no PeriodClosed event was in the receipt and no closed period could be verified, so finalisation was not attempted.",
+            [...txHashes],
+          );
+        }
+        periodId = current - 1n;
+        const info = (await deps.readContract({
+          address: totals,
+          contract: "periodTotals",
+          functionName: "periodInfo",
+          args: [sender, periodId],
+        })) as unknown[];
+        if (!Array.isArray(info) || info[0] !== true || info[1] !== false) {
+          throw new ExecutionError(
+            "The close confirmed but the closed period could not be verified from chain state, so finalisation was not attempted.",
+            [...txHashes],
+          );
+        }
+      }
       const handle = String(
         await deps.readContract({
           address: totals,
@@ -886,6 +980,61 @@ export async function executeContractAction(args: {
       await send("advancePool", pool, FN.claimFees, [], action.title);
       return done(
         "Fee claim confirmed on chain. It pays the smaller of pending fees, fee reserve and liquidity, so it may have paid partly while fee cash is lent out. Any remainder stays pending for a later claim. Amounts stay encrypted.",
+      );
+    }
+
+    case "lender-finalize-epoch": {
+      const pool = addressOf("advancePool");
+      // Permissionless on chain, so any signed in account can run it
+      // when the keeper has not. Same proof path the keeper uses: read
+      // the four snapshot handles, fetch the public decryption proof
+      // client side, then finalizeEpoch with it.
+      const current = BigInt(
+        String(
+          await deps.readContract({
+            address: pool,
+            contract: "advancePool",
+            functionName: FN.currentEpoch,
+            args: [],
+          }),
+        ),
+      );
+      if (current === 0n) {
+        throw new Error("No epoch has closed yet, so there is nothing to finalise. Nothing was sent.");
+      }
+      const epochId = current - 1n;
+      const info = (await deps.readContract({
+        address: pool,
+        contract: "advancePool",
+        functionName: FN.epochInfo,
+        args: [epochId],
+      })) as unknown[];
+      if (!Array.isArray(info) || info[0] !== true || info[1] !== false) {
+        throw new Error(
+          `Epoch ${epochId} is not closed awaiting finalisation, so nothing was sent.`,
+        );
+      }
+      const handles = (await deps.readContract({
+        address: pool,
+        contract: "advancePool",
+        functionName: FN.epochHandles,
+        args: [epochId],
+      })) as unknown[];
+      if (!Array.isArray(handles) || handles.length !== 4) {
+        throw new Error("The epoch snapshot handles could not be read, so nothing was sent.");
+      }
+      args.onProgress?.({ done: 0, total: 1, label: "Fetching decryption proof and finalising epoch" });
+      const decrypted = await deps.publicDecrypt(handles.map((h) => String(h)));
+      await send(
+        "advancePool",
+        pool,
+        FN.finalizeEpoch,
+        [epochId, decrypted.abiEncodedCleartexts, decrypted.decryptionProof],
+        "Finalise epoch",
+      );
+      args.onProgress?.({ done: 1, total: 1, label: "Epoch finalised" });
+      return done(
+        `Epoch ${epochId} finalised and confirmed. Its totals are public, deposits reopen, and fee shares for the epoch are settled by the next claim, deposit or withdraw.`,
       );
     }
 

@@ -71,8 +71,14 @@ async function fetchJwks(
   appId: string,
   fetchFn: FetchFn,
   nowMs: number,
+  forceRefresh = false,
 ): Promise<Jwk[]> {
-  if (jwksCache && jwksCache.appId === appId && nowMs - jwksCache.fetchedAt < 3600_000) {
+  if (
+    !forceRefresh &&
+    jwksCache &&
+    jwksCache.appId === appId &&
+    nowMs - jwksCache.fetchedAt < 3600_000
+  ) {
     return jwksCache.keys;
   }
   const response = await fetchFn(
@@ -102,8 +108,18 @@ async function verifyToken(
 ): Promise<{ userId: string }> {
   const { header, payload, signingInput, signature } = parseJwt(token);
   if (header.alg !== "ES256") throw new PrivyAuthError("Invalid Privy token.");
-  const keys = await fetchJwks(appId, fetchFn, nowSeconds * 1000);
-  const jwk = keys.find((k) => !header.kid || k.kid === header.kid) ?? keys[0];
+  let keys = await fetchJwks(appId, fetchFn, nowSeconds * 1000);
+  let jwk = header.kid
+    ? keys.find((k) => k.kid === header.kid)
+    : keys[0];
+  if (header.kid && !jwk) {
+    // Key rotation: the cached set predates this kid. Refetch once,
+    // bypassing the cache, before failing. Never fall back to another
+    // key for an unknown kid.
+    keys = await fetchJwks(appId, fetchFn, nowSeconds * 1000, true);
+    jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) throw new PrivyAuthError("Invalid Privy token signature.");
+  }
   let valid = false;
   try {
     const key = await crypto.subtle.importKey(

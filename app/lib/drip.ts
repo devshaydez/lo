@@ -3,8 +3,10 @@
 // - faucet key and RPC configured in server env (names only in repo)
 // - a verified Privy session; the recipient must be one of the session
 //   wallet addresses, so the faucet cannot be aimed at arbitrary wallets
-// - recipient balance read over RPC; an account that already holds tBNB
-//   is refused, because the drip exists to start an empty account
+// - recipient balance read over RPC; refill only below 0.002 tBNB, so
+//   an account that spent most of a drip can top up again while a
+//   funded account is refused. The per-address rate limit is the
+//   anti-abuse bound
 // - durable rate limits per address and globally
 // The send is awaited to a receipt and its status asserted. Balance
 // check, rate limits and the send run one at a time through a queue in
@@ -27,6 +29,11 @@ export type DripResult =
   | { ok: false; status: number; error: string };
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+// Refill threshold: below this balance a signed in account can drip
+// again, subject to the per-address rate limit. One 0.005 tBNB drip
+// may not cover a full demo, so a near-empty account is not locked out.
+export const DRIP_REFILL_THRESHOLD_WEI = parseEther("0.002");
 
 export function dripConfigured(env: Record<string, string | undefined>): boolean {
   return (
@@ -105,12 +112,12 @@ async function runDripQueued(args: {
       error: "Could not read the account balance, so no drip was sent.",
     };
   }
-  if (balance > 0n) {
+  if (balance >= DRIP_REFILL_THRESHOLD_WEI) {
     return {
       ok: false,
       status: 409,
       error:
-        "This account already holds tBNB, so no drip is needed. No testnet transaction was sent.",
+        "This account already holds at least 0.002 tBNB, so no drip is needed. No testnet transaction was sent.",
     };
   }
   const perAddress = await rateLimit(stores, RATE_LIMITS.dripPerAddress, address.toLowerCase());

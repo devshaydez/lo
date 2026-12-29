@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeFunctionData } from "viem";
+import { decodeFunctionData, keccak256, toHex } from "viem";
 import { CONTRACT_ACTIONS, type ContractAction } from "../lib/contracts";
 import { buildConfig, type AppConfig } from "../lib/config";
 import {
@@ -44,6 +44,35 @@ function testConfig(): AppConfig {
 
 type Sent = { to: string | null; data: string };
 
+const UNWRAP_REQUEST_ID = "0x" + "ef".repeat(32);
+
+function topicAddress(address: string): string {
+  return "0x" + "0".repeat(24) + address.slice(2).toLowerCase();
+}
+
+function unwrapReceiptLog() {
+  return {
+    address: CONTRACT_ADDRESSES.token,
+    topics: [
+      keccak256(toHex("UnwrapRequested(address,bytes32)")),
+      topicAddress(SENDER),
+    ],
+    data: UNWRAP_REQUEST_ID,
+  };
+}
+
+function periodClosedReceiptLog(periodId: bigint) {
+  return {
+    address: CONTRACT_ADDRESSES.periodTotals,
+    topics: [
+      keccak256(toHex("PeriodClosed(address,uint256)")),
+      topicAddress(SENDER),
+      "0x" + periodId.toString(16).padStart(64, "0"),
+    ],
+    data: "0x",
+  };
+}
+
 function harness(overrides: Partial<ExecuteDeps> = {}) {
   const sent: Sent[] = [];
   let counter = 0;
@@ -76,10 +105,16 @@ function harness(overrides: Partial<ExecuteDeps> = {}) {
     waitReceipt: async () => ({
       status: "success" as const,
       contractAddress: AUDITOR,
+      logs: [unwrapReceiptLog(), periodClosedReceiptLog(3n)],
     }),
     readContract: async ({ functionName }) => {
       if (functionName === "expiryOf") return 0n;
-      if (functionName === "currentPeriodOf") return 3n;
+      if (functionName === "currentPeriodOf") return 4n;
+      if (functionName === "periodInfo") return [true, false, 0n];
+      if (functionName === "currentEpoch") return 2n;
+      if (functionName === "epochInfo") return [true, false, true, 0n, 0n, 0n, 0n];
+      if (functionName === "epochHandles")
+        return [1, 2, 3, 4].map((i) => "0x" + i.toString(16).padStart(64, "0"));
       return "0x" + "ab".repeat(32);
     },
     simulate: async () => "0x" + "cd".repeat(32),
@@ -376,5 +411,213 @@ describe("auditor delegate same-expiry handling", () => {
     });
     expect(result.alreadySet).toHaveLength(3);
     expect(result.txHashes).toHaveLength(0);
+  });
+});
+
+describe("receipt event finalisation", () => {
+  it("unwrap finalises the request id from the receipt event, not a simulation", async () => {
+    let simulated = false;
+    const { sent, wallet, deps } = harness({
+      simulate: async () => {
+        simulated = true;
+        return "0x" + "cd".repeat(32);
+      },
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "unwrap")!;
+    await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: fieldsFor(action),
+      deps,
+    });
+    expect(simulated).toBe(false);
+    expect(functionNames(sent)).toEqual(["unwrap", "finalizeUnwrap"]);
+    const decoded = decodeFunctionData({
+      abi: abis.confidentialTokenAbi as never,
+      data: sent[1].data as `0x${string}`,
+    }) as { args: unknown[] };
+    expect(decoded.args[0]).toBe(UNWRAP_REQUEST_ID);
+  });
+
+  it("unwrap without the receipt event does not attempt finalisation", async () => {
+    const { sent, wallet, deps } = harness({
+      waitReceipt: async () => ({ status: "success" as const, logs: [] }),
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "unwrap")!;
+    const error = await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: fieldsFor(action),
+      deps,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ExecutionError);
+    expect(error.message).toContain("no UnwrapRequested event");
+    expect(functionNames(sent)).toEqual(["unwrap"]);
+  });
+
+  it("period close finalises the period id from the receipt event", async () => {
+    const reads: Array<{ functionName: string; args: unknown[] }> = [];
+    const { sent, wallet, deps } = harness({
+      waitReceipt: async () => ({
+        status: "success" as const,
+        logs: [periodClosedReceiptLog(7n)],
+      }),
+      readContract: async ({ functionName, args }) => {
+        reads.push({ functionName, args });
+        return "0x" + "ab".repeat(32);
+      },
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "period-close")!;
+    await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: {},
+      deps,
+    });
+    // No currentPeriodOf pre-read, and the handle read uses period 7
+    // from the event even though chain current period moved on.
+    expect(reads.map((r) => r.functionName)).toEqual(["totalHandle"]);
+    expect(reads[0].args).toEqual([SENDER, 7n]);
+    const decoded = decodeFunctionData({
+      abi: abis.periodTotalsAbi as never,
+      data: sent[1].data as `0x${string}`,
+    }) as { args: unknown[] };
+    expect(decoded.args[1]).toBe(7n);
+  });
+
+  it("period close falls back to a verified re-read only when the event is absent", async () => {
+    const { sent, wallet, deps } = harness({
+      waitReceipt: async () => ({ status: "success" as const, logs: [] }),
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "period-close")!;
+    await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: {},
+      deps,
+    });
+    const decoded = decodeFunctionData({
+      abi: abis.periodTotalsAbi as never,
+      data: sent[1].data as `0x${string}`,
+    }) as { args: unknown[] };
+    // Harness currentPeriodOf is 4 and periodInfo verifies closed and
+    // unfinalized, so the fallback finalises period 3.
+    expect(decoded.args[1]).toBe(3n);
+  });
+});
+
+describe("form caps", () => {
+  it("operator expiry allows 3650 days and refuses beyond with the protection reason", async () => {
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "operator-router")!;
+    const ok = harness();
+    const fields = fieldsFor(action);
+    fields["operator expiry days"] = "3650";
+    await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet: ok.wallet,
+      fields,
+      deps: ok.deps,
+    });
+    expect(ok.sent).toHaveLength(1);
+
+    const over = harness();
+    fields["operator expiry days"] = "3651";
+    await expect(
+      executeContractAction({
+        action,
+        config: testConfig(),
+        wallet: over.wallet,
+        fields,
+        deps: over.deps,
+      }),
+    ).rejects.toThrow("no amount cap while live");
+    expect(over.sent).toHaveLength(0);
+  });
+
+  it("schedule executions have no form cap below the contract uint32 bound", async () => {
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "schedule")!;
+    const { sent, wallet, deps } = harness();
+    const fields = fieldsFor(action);
+    fields["executions"] = "100000";
+    await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields,
+      deps,
+    });
+    const decoded = decodeFunctionData({
+      abi: abis.payrollRouterAbi as never,
+      data: sent[0].data as `0x${string}`,
+    }) as { args: unknown[] };
+    expect(decoded.args).toContain(100000);
+
+    const over = harness();
+    fields["executions"] = "4294967296";
+    await expect(
+      executeContractAction({
+        action,
+        config: testConfig(),
+        wallet: over.wallet,
+        fields,
+        deps: over.deps,
+      }),
+    ).rejects.toThrow("uint32");
+    expect(over.sent).toHaveLength(0);
+  });
+});
+
+describe("manual epoch finalisation", () => {
+  it("finalises the waiting epoch with the four snapshot handles proof", async () => {
+    const decryptedFor: string[][] = [];
+    const { sent, wallet, deps } = harness({
+      publicDecrypt: async (handles: string[]) => {
+        decryptedFor.push(handles);
+        return {
+          clearValues: [0n, 0n, 0n, 0n],
+          abiEncodedCleartexts: "0x" + "00".repeat(128),
+          decryptionProof: "0x5678",
+        };
+      },
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "lender-finalize-epoch")!;
+    const result = await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: {},
+      deps,
+    });
+    expect(functionNames(sent)).toEqual(["finalizeEpoch"]);
+    expect(decryptedFor[0]).toHaveLength(4);
+    const decoded = decodeFunctionData({
+      abi: abis.advancePoolAbi as never,
+      data: sent[0].data as `0x${string}`,
+    }) as { args: unknown[] };
+    expect(decoded.args[0]).toBe(1n);
+    expect(result.summary).toContain("Epoch 1 finalised");
+  });
+
+  it("refuses plainly when no epoch is waiting", async () => {
+    const { sent, wallet, deps } = harness({
+      readContract: async ({ functionName }) =>
+        functionName === "currentEpoch" ? 0n : "0x" + "ab".repeat(32),
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "lender-finalize-epoch")!;
+    await expect(
+      executeContractAction({
+        action,
+        config: testConfig(),
+        wallet,
+        fields: {},
+        deps,
+      }),
+    ).rejects.toThrow("nothing to finalise");
+    expect(sent).toHaveLength(0);
   });
 });

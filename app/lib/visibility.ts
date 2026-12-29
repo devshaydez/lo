@@ -40,6 +40,7 @@ export type ActionId =
   | "lender-deposit"
   | "lender-withdraw"
   | "lender-claim-fees"
+  | "lender-finalize-epoch"
   | "accountant-books"
   | "verifier-proof"
   | "public-verify";
@@ -164,10 +165,10 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
     title: "Invite by email",
     you: "Who you invited, their role and any expiry you chose.",
     cells: {
-      issuer: no("The invite email. Emails stay off chain."),
+      issuer: yes("Signed in users can check whether an email is a Lo user and get its wallet address, so pay by email can resolve. That lookup is rate limited and needs a verified sign in."),
       counterparty: yes("Their own invite and role."),
       auditor: no("Other invites. An accountant sees only their own expiry."),
-      lender: no("The invite email or role list."),
+      lender: yes("Signed in users can check whether an email is a Lo user and get its wallet address. Not amounts, balances or roles."),
       public: pub(
         "Only the later on chain step (credential, delegation or registration) with its addresses. Not the email.",
       ),
@@ -355,6 +356,18 @@ export const VISIBILITY: Record<ActionId, VisibilityRow> = {
       auditor: no("Your fee share unless access was delegated and granted."),
       lender: no("Other lenders see only their own fee share."),
       public: pub("That a fee claim happened and the lender address. Not the amount, and the same event fires whether it pays in full, partly or zero."),
+    },
+  },
+  "lender-finalize-epoch": {
+    action: "lender-finalize-epoch",
+    title: "Finalise closed epoch",
+    you: "The published epoch totals once finalised, and your own position and fee share as before.",
+    cells: {
+      issuer: yes("The same published epoch totals as everyone."),
+      counterparty: yes("The same published epoch totals as everyone."),
+      auditor: yes("The same published epoch totals as everyone."),
+      lender: yes("The same published epoch totals. Other lenders positions stay encrypted."),
+      public: pub("The epoch snapshot once finalised: lent-within-deposits flag, outstanding, deposited, liquidity, cumulative accrued fees and utilisation, plus who finalised it and when. No per lender or per borrower figure."),
     },
   },
   "accountant-books": {

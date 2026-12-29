@@ -292,6 +292,74 @@ describe("privy session verification", () => {
     ).rejects.toThrow("verified Privy session is required");
   });
 
+  it("refetches JWKS once on unknown kid so key rotation does not lock out valid tokens", async () => {
+    const now = 1_800_000_000;
+    const { token, fetchFn: freshFetch } = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "did:privy:user1",
+      exp: now + 3600,
+    });
+    // First JWKS response is the pre-rotation set without the token kid,
+    // which also primes the one hour cache. The refetch returns the
+    // rotated set from signedToken.
+    let jwksCalls = 0;
+    const fetchFn: FetchFn = async (url, init) => {
+      if (url.endsWith("/jwks.json")) {
+        jwksCalls += 1;
+        if (jwksCalls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ keys: [{ kid: "old-key", kty: "EC" }] }),
+          };
+        }
+      }
+      return freshFetch(url, init);
+    };
+    const session = await verifyPrivySession(
+      new Request("http://localhost/api", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      { NODE_ENV: "production", PRIVY_APP_ID: "app-1", PRIVY_APP_SECRET: "secret" },
+      { fetchFn, nowSeconds: now },
+    );
+    expect(session.email).toBe("person@example.com");
+    expect(jwksCalls).toBe(2);
+  });
+
+  it("never falls back to another key for an unknown kid after refetch", async () => {
+    const now = 1_800_000_000;
+    const { token } = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "did:privy:user1",
+      exp: now + 3600,
+    });
+    let jwksCalls = 0;
+    const fetchFn: FetchFn = async (url) => {
+      if (url.endsWith("/jwks.json")) {
+        jwksCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ keys: [{ kid: "some-other-key", kty: "EC" }] }),
+        };
+      }
+      throw new Error("profile must not be fetched for an unverified token");
+    };
+    await expect(
+      verifyPrivySession(
+        new Request("http://localhost/api", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        { NODE_ENV: "production", PRIVY_APP_ID: "app-1", PRIVY_APP_SECRET: "secret" },
+        { fetchFn, nowSeconds: now },
+      ),
+    ).rejects.toThrow("Invalid Privy token signature");
+    expect(jwksCalls).toBe(2);
+  });
+
   it("fails closed in production when the app secret is unset", async () => {
     const error = await verifyPrivySession(new Request("http://localhost"), {
       NODE_ENV: "production",
@@ -334,7 +402,7 @@ describe("drip guards", () => {
     );
   }
 
-  it("refuses a recipient with an existing balance", async () => {
+  it("refuses a recipient at or above the 0.002 tBNB refill threshold", async () => {
     let sent = false;
     const result = await runDrip({
       env,
@@ -342,7 +410,7 @@ describe("drip guards", () => {
       address: WALLET,
       stores: stores(),
       deps: {
-        getBalance: async () => 1n,
+        getBalance: async () => 2_000_000_000_000_000n,
         sendDrip: async () => {
           sent = true;
           return "0x" + "a".repeat(64);
@@ -352,6 +420,22 @@ describe("drip guards", () => {
     });
     expect(result).toMatchObject({ ok: false, status: 409 });
     expect(sent).toBe(false);
+  });
+
+  it("refills a near-empty recipient below the threshold", async () => {
+    const result = await runDrip({
+      env,
+      session,
+      address: WALLET,
+      stores: stores(),
+      deps: {
+        // Spent most of a 0.005 drip: 0.001 tBNB left.
+        getBalance: async () => 1_000_000_000_000_000n,
+        sendDrip: async () => "0x" + "e".repeat(64),
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toEqual({ ok: true, hash: "0x" + "e".repeat(64) });
   });
 
   it("refuses a recipient outside the verified session wallets", async () => {
@@ -456,7 +540,7 @@ describe("drip guards", () => {
     expect(next).toEqual({ ok: true, hash: "0x" + "c".repeat(64) });
   });
 
-  it("concurrent drips to one empty address send only once", async () => {
+  it("concurrent drips to one near-empty address send only once", async () => {
     const sharedStores = stores();
     let balance = 0n;
     let sends = 0;

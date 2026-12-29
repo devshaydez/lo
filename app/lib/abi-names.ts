@@ -47,6 +47,8 @@ export const FN = {
   pendingFeesHandle: "pendingFeesHandle",
   currentEpoch: "currentEpoch",
   epochInfo: "epochInfo",
+  epochHandles: "epochHandles",
+  finalizeEpoch: "finalizeEpoch",
   deposit: "deposit",
   withdraw: "withdraw",
   issueInvoice: "issueInvoice",
@@ -153,3 +155,26 @@ export function isSameExpiryError(error: unknown): boolean {
   const text = error instanceof Error ? error.message : String(error ?? "");
   return text.includes(SAME_EXPIRY_ERROR);
 }
+
+// Receipt events the execution layer reads back instead of trusting a
+// simulation or a pre-read, so a state change between simulate and
+// send cannot point finalisation at the wrong request or period.
+// UnwrapRequested is the ERC-7984 wrapper event: receiver indexed, the
+// unwrap request id (the burned amount handle) in data.
+export const unwrapRequestedEvent = {
+  type: "event",
+  name: "UnwrapRequested",
+  inputs: [
+    { name: "receiver", type: "address", indexed: true },
+    { name: "unwrapAmount", type: "bytes32", indexed: false },
+  ],
+} as const;
+
+export const periodClosedEvent = {
+  type: "event",
+  name: "PeriodClosed",
+  inputs: [
+    { name: "payer", type: "address", indexed: true },
+    { name: "periodId", type: "uint256", indexed: true },
+  ],
+} as const;

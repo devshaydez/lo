@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ContractAction } from "../lib/contracts";
 import { requiredContracts } from "../lib/contracts";
 import { explorerTxUrl, type AppConfig } from "../lib/config";
@@ -33,6 +33,50 @@ export function ActionCard({
   const bytecodeMissing = action.id === "auditor-setup" && !config.auditorAccessBytecode;
   const unavailable = !config.deployed || missing.length > 0 || bytecodeMissing;
   const needsSignIn = !config.signInConfigured || !wallet.ready;
+  // The finalize epoch card shows only while a closed epoch is waiting
+  // for finalisation. Before deployment it shows the same unavailable
+  // state as every other card. A failed read keeps the card visible so
+  // the action itself can report the plain error.
+  const [epochWaiting, setEpochWaiting] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (action.id !== "lender-finalize-epoch" || unavailable) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [{ publicClient }, { advancePoolAbi }] = await Promise.all([
+          import("../lib/fhe"),
+          import("../lib/abis"),
+        ]);
+        const client = publicClient(config.rpcUrl);
+        const pool = config.contracts["advancePool"] as `0x${string}`;
+        const current = (await client.readContract({
+          address: pool,
+          abi: advancePoolAbi as never,
+          functionName: "currentEpoch",
+          args: [],
+        } as never)) as bigint;
+        if (current === 0n) {
+          if (!cancelled) setEpochWaiting(false);
+          return;
+        }
+        const info = (await client.readContract({
+          address: pool,
+          abi: advancePoolAbi as never,
+          functionName: "epochInfo",
+          args: [current - 1n],
+        } as never)) as unknown[];
+        if (!cancelled) setEpochWaiting(info[0] === true && info[1] === false);
+      } catch {
+        if (!cancelled) setEpochWaiting(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [action.id, unavailable, config]);
+  if (action.id === "lender-finalize-epoch" && !unavailable && epochWaiting === false) {
+    return null;
+  }
 
   async function submit(formData: FormData) {
     if (unavailable || needsSignIn) return;
