@@ -1,33 +1,51 @@
 import { NextResponse } from "next/server";
 import { createInvite, publicInviteView } from "../../../lib/invites";
-import { adminAuthorized, getInviteStore, inviteLimiter, serverConfigured } from "../../../lib/server";
+import { PrivyAuthError, verifyPrivySession } from "../../../lib/privy-server";
+import { RATE_LIMITS, adminAuthorized, getStores, rateLimit } from "../../../lib/server";
 
-// Invite creation is an inviter action. Until Privy server session checks
-// are wired after deployment, it requires the server admin token header.
-// Without server configuration it refuses plainly instead of storing
-// invites in an unguarded endpoint. Email sending is not configured, so
-// the magic link is returned to the inviter to send. No amount is stored.
+// Invite creation is an inviter action: a verified Privy session, or the
+// server admin token for operations. The inviter identity comes from the
+// session, not the request body. Email sending is not configured, so the
+// magic link is returned to the inviter to send. No amount is stored.
 export async function POST(request: Request) {
-  if (!serverConfigured()) {
+  let invitedBy: string;
+  if (adminAuthorized(request)) {
+    invitedBy = "admin";
+  } else {
+    try {
+      const session = await verifyPrivySession(request);
+      invitedBy = session.email ?? session.userId;
+    } catch (error) {
+      const status = error instanceof PrivyAuthError ? error.status : 401;
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Sign in to create invites." },
+        { status },
+      );
+    }
+  }
+  let stores;
+  try {
+    stores = await getStores();
+  } catch (error) {
     return NextResponse.json(
-      { error: "Invite server not configured yet. Set LO_SERVER_ADMIN_TOKEN in host settings." },
+      { error: error instanceof Error ? error.message : "Server store not configured." },
       { status: 503 },
     );
   }
-  if (!adminAuthorized(request)) {
-    return NextResponse.json({ error: "Not authorised to create invites." }, { status: 401 });
-  }
-  if (!inviteLimiter.allow("invites")) {
+  if (!(await rateLimit(stores, RATE_LIMITS.invites, invitedBy))) {
     return NextResponse.json({ error: "Too many invites. Try again later." }, { status: 429 });
   }
   try {
     const body = await request.json();
-    const store = getInviteStore();
-    const { invite, magicLinkPath } = await createInvite(store, body);
+    const { invite, magicLinkPath } = await createInvite(stores.invites, {
+      ...body,
+      invitedBy,
+    });
     return NextResponse.json({
       invite: publicInviteView(invite),
       magicLinkPath,
-      store: store.label,
+      store: stores.invites.label,
+      durable: stores.durable,
       emailSending: "not configured; inviter sends the magic link",
     });
   } catch (error) {
@@ -39,10 +57,21 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
-  if (!serverConfigured() || !adminAuthorized(request)) {
+  if (!adminAuthorized(request)) {
     return NextResponse.json({ error: "Not authorised." }, { status: 401 });
   }
-  const store = getInviteStore();
-  const invites = await store.list();
-  return NextResponse.json({ invites: invites.map(publicInviteView), store: store.label });
+  try {
+    const stores = await getStores();
+    const invites = await stores.invites.list();
+    return NextResponse.json({
+      invites: invites.map(publicInviteView),
+      store: stores.invites.label,
+      durable: stores.durable,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Server store not configured." },
+      { status: 503 },
+    );
+  }
 }

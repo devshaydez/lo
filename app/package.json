@@ -13,12 +13,14 @@
     "@fhevm/sdk": "^0.14.9",
     "@privy-io/react-auth": "^3.54.0",
     "next": "15.5.9",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "viem": "2.55.19"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "typescript": "^5.9.0",

@@ -1,46 +1,65 @@
 import { NextResponse } from "next/server";
-import { dripGlobalLimiter, dripLimiter } from "../../../lib/server";
+import { dripConfigured, runDrip } from "../../../lib/drip";
+import { PrivyAuthError, verifyPrivySession } from "../../../lib/privy-server";
+import { getStores } from "../../../lib/server";
 
-// tBNB drip fallback, the primary gas path. Refuses unless every guard is
-// set in server env: LO_DRIP_ALLOW_TESTNET=shay-approved (same approval
-// style as the deploy guard), LO_FAUCET_PRIVATE_KEY (server env only,
-// never in chat or repo), and BSC_TESTNET_RPC_URL. Rate limited per
-// address and globally by the in memory limiter. The faucet wallet holds
-// only testnet gas money.
+// tBNB drip fallback, the primary gas path. Refuses unless the approval
+// flag, faucet key and RPC are set, the caller holds a verified Privy
+// session, the recipient is that session wallet with a zero balance, and
+// the durable rate limits allow it. See lib/drip.ts.
 export async function POST(request: Request) {
-  const approved = process.env.LO_DRIP_ALLOW_TESTNET === "shay-approved";
-  const key = process.env.LO_FAUCET_PRIVATE_KEY;
-  const rpcUrl = process.env.BSC_TESTNET_RPC_URL;
-  if (!approved || !key || !rpcUrl) {
+  if (!dripConfigured(process.env)) {
     return NextResponse.json(
       { error: "Drip not configured. No testnet transaction was sent." },
       { status: 503 },
     );
   }
-  const body = await request.json().catch(() => ({}));
-  const address = String(body.address ?? "");
-  if (!/^0x[0-9a-fA-F]{40}$/.test(address) || /^0x0{40}$/i.test(address)) {
-    return NextResponse.json({ error: "A valid address is required." }, { status: 400 });
-  }
-  if (!dripLimiter.allow(address.toLowerCase()) || !dripGlobalLimiter.allow("global")) {
-    return NextResponse.json({ error: "Drip rate limit reached. Try again later." }, { status: 429 });
-  }
+  let session;
   try {
-    const [{ createWalletClient, http, parseEther }, { bscTestnet }, { privateKeyToAccount }] =
-      await Promise.all([
-        import("viem"),
-        import("viem/chains"),
-        import("viem/accounts"),
-      ]);
-    const account = privateKeyToAccount(key as `0x${string}`);
-    const client = createWalletClient({ account, chain: bscTestnet, transport: http(rpcUrl) });
-    const amount = parseEther(process.env.LO_DRIP_AMOUNT_TBNB ?? "0.005");
-    if (amount <= 0n || amount > parseEther("0.01")) {
-      return NextResponse.json({ error: "Drip amount is capped at 0.01 tBNB." }, { status: 503 });
-    }
-    const hash = await client.sendTransaction({ to: address as `0x${string}`, value: amount });
-    return NextResponse.json({ hash });
-  } catch {
-    return NextResponse.json({ error: "Drip failed. No amount is promised." }, { status: 502 });
+    session = await verifyPrivySession(request);
+  } catch (error) {
+    const status = error instanceof PrivyAuthError ? error.status : 401;
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "A verified Privy session is required." },
+      { status },
+    );
   }
+  const body = await request.json().catch(() => ({}));
+  let stores;
+  try {
+    stores = await getStores();
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Server store not configured." },
+      { status: 503 },
+    );
+  }
+  const rpcUrl = process.env.BSC_TESTNET_RPC_URL as string;
+  const key = process.env.LO_FAUCET_PRIVATE_KEY as string;
+  const [{ createPublicClient, createWalletClient, http }, { bscTestnet }, { privateKeyToAccount }] =
+    await Promise.all([import("viem"), import("viem/chains"), import("viem/accounts")]);
+  const publicClient = createPublicClient({ chain: bscTestnet, transport: http(rpcUrl) });
+  const account = privateKeyToAccount(key as `0x${string}`);
+  const walletClient = createWalletClient({ account, chain: bscTestnet, transport: http(rpcUrl) });
+  const result = await runDrip({
+    env: process.env,
+    session,
+    address: String(body.address ?? ""),
+    stores,
+    deps: {
+      getBalance: (address) => publicClient.getBalance({ address: address as `0x${string}` }),
+      sendDrip: (address, amountWei) =>
+        walletClient.sendTransaction({ to: address as `0x${string}`, value: amountWei }),
+      waitReceipt: async (hash) => {
+        const receipt = await publicClient.waitForTransactionReceipt({
+          hash: hash as `0x${string}`,
+        });
+        return { status: receipt.status };
+      },
+    },
+  });
+  if (!result.ok) {
+    return NextResponse.json({ error: result.error }, { status: result.status });
+  }
+  return NextResponse.json({ hash: result.hash });
 }
