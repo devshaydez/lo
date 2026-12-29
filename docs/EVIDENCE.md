@@ -1,6 +1,6 @@
 # Evidence
 
-Status: local evidence only. Nothing is deployed, there are no testnet transactions, no live demo and no explorer links yet. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
+Status: local evidence plus the staged probe on BSC testnet. The Lo product contracts are not deployed and there is no live demo yet; the only Lo testnet transactions are the probe steps below. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
 
 ## Test counts, source against executed
 
@@ -8,13 +8,13 @@ Source counts are test cases written in the files, counted by grep for it and te
 
 | Suite | Source cases | Executed | Command |
 |---|---:|---:|---|
-| Contracts and deploy script, unit plus invariant, local FHE mock | 107 | 107 passing | `npm test` |
-| App | 75 | 121 passing | `npm run test:app` |
+| Contracts and deploy script, unit plus invariant, local FHE mock | 109 | 109 passing | `npm test` |
+| App | 77 | 123 passing | `npm run test:app` |
 | Keeper | 24 | 24 passing | `npm run test:keeper` |
 | Leak audit and verify CLI | 12 | 12 passing | `npm run test:audit-cli` |
-| Total | 218 | 264 passing | `npm run test:all` |
+| Total | 222 | 268 passing | `npm run test:all` |
 
-Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight, and IPv4-first DNS tests for the Node relayer entry points (AUDIT finding 48). Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
+Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight, IPv4-first DNS tests for the Node relayer entry points (AUDIT finding 48), and ClearValue normalization tests in the app and probe suites (AUDIT finding 49). Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
 
 ## Builds
 
@@ -31,13 +31,25 @@ Contract coverage by area: token wrapper usage, credential issue and revoke, pol
 - Leak audit: docs/LEAK_AUDIT.md, fixture audit/fixtures/local-mock-run.json. Local mock only, two LEAKS rows kept.
 - MAX_BATCH is 2 and MAX_BIDS is 20, measured in the mock. CSV payroll splits into batches of 2 behind one progress bar. See docs/GAS.md.
 
+## Staged probe on BSC testnet, 2026-12-29
+
+Chain-only mode, Privy steps pending. Probe contracts, not product contracts:
+
+```text
+loProbe: 0xbccab2c257832ed9667b78e4a46950a1050ffba0
+
+loOperatorProbe: 0x8e05ef41f0e9d90a963068690b4273838342ab18
+```
+
+Steps encrypt-values-accepted and operator-handle-usable passed live. Step fhe-muldiv ran its transaction and user decrypted, then failed reading the result shape, fixed in AUDIT finding 49. Rerun resumes at step 5. The probe record file stays local and is gitignored.
+
 ## Verified read-only facts
 
 Zama BSC testnet infrastructure addresses in deployments.json were verified on chain 97 by read-only calls in Phase 0 and probed again for the wrapper interface on 2026-12-28. Those are Zama contracts, not Lo deployments. Details are in the Phase 0 report and contracts/LoToken.sol comments.
 
 ## What is not evidence yet
 
-- No deployed Lo contract addresses, code hashes from chain, or transaction hashes.
+- No deployed Lo product contract addresses or code hashes from chain. Probe contract addresses above are the only Lo testnet deployments.
 - No Privy embedded wallet transaction, silent decrypt, or sponsored gas proof.
 - No testnet gas, HCU, leak or end to end measurements.
 - No independent audit. docs/AUDIT.md is a self-audit.

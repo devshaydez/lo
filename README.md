@@ -8,7 +8,7 @@ npm run verify
 
 That command checks deployments.json against the chain. Right now it reports the honest pre-deployment state: Lo is built and tested locally, deployment is pending Shay audit and approval, and nothing is live yet.
 
-Status: contracts C1 to C10, role app, keeper, leak audit and verify CLI are built, and the pre-deploy audit fixes are in: pro-rata lender fee shares, invoice ceiling and retry, lent-within-deposits epoch snapshot with liquidity and accrued fees, app execution for every action, durable Postgres invite and rate-limit store, staged probe and required renounce. 264 tests pass across four suites (218 source cases, loop cases expand), the app builds with no env set, and CI runs everything on each push. There is no live demo yet. Deadline 15 January 2027, 23:59 UTC, target submission 14 January 2027. Built for the BNB Privacy Hackathon, Zama track.
+Status: contracts C1 to C10, role app, keeper, leak audit and verify CLI are built, and the pre-deploy audit fixes are in: pro-rata lender fee shares, invoice ceiling and retry, lent-within-deposits epoch snapshot with liquidity and accrued fees, app execution for every action, durable Postgres invite and rate-limit store, staged probe and required renounce. 268 tests pass across four suites (222 source cases, loop cases expand), the app builds with no env set, and CI runs everything on each push. There is no live demo yet. Deadline 15 January 2027, 23:59 UTC, target submission 14 January 2027. Built for the BNB Privacy Hackathon, Zama track.
 
 ## What Lo does
 
