@@ -49,9 +49,11 @@ export async function deployLo(connection: any): Promise<any> {
     usd, token, registry, policy, router, pool, factoring, periodTotals, incomeProof, bids, auditor,
   };
 
-  // Encrypted per-contractor advance ceiling: 5,000,000 micro units.
+  // Encrypted per-contractor advance ceilings: 5,000,000 micro units.
   const ceiling = await enc64(ctx, pool.address, owner, 5_000_000n);
   await pool.write.setCeiling([ceiling.externalEuint64, ceiling.inputProof]);
+  const factoringCeiling = await enc64(ctx, factoring.address, owner, 5_000_000n);
+  await factoring.write.setCeiling([factoringCeiling.externalEuint64, factoringCeiling.inputProof]);
 
   return ctx;
 }
