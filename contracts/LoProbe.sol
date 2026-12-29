@@ -5,9 +5,12 @@ import {FHE, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
 /// @title LoProbe
-/// @notice Phase 0 scaffold probe only. Proves the toolchain compiles a
-/// confidential contract and the FHE mock can encrypt, add and decrypt.
-/// This is not a Lo product contract and holds no funds.
+/// @notice Probe only, not a Lo product contract, holds no funds.
+/// Phase 0 used it to prove the toolchain compiles a confidential
+/// contract and the FHE mock can encrypt, add and decrypt.
+/// script/probe.ts also deploys it in the staged probe before the full
+/// Lo deployment: an fhevm sdk encryptValues input must be accepted by
+/// add, and the total handle must user decrypt back to the amount sent.
 contract LoProbe is ZamaBscConfig {
     euint64 private _total;
 

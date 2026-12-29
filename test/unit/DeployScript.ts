@@ -1,0 +1,323 @@
+// Script logic tests for the audit deploy and probe work: resume state
+// machine, receipt assertion, approval refusal flags, renounce never
+// AuditorAccess, read-back wiring check, ceiling encryption call shape
+// and the probe checklist. Mocks only, plus one local FHE mock run of
+// the operator probe contract. No testnet transaction anywhere here.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  CONTRACT_SETTERS,
+  STAGED_SEQUENCE,
+  SYSTEM_CONTRACT_KEYS,
+  ZERO_ADDRESS,
+  assertReceiptSuccess,
+  assertRenounceAllowed,
+  classifyExisting,
+  emptyDeployState,
+  encryptUint64WithSdk,
+  evaluateReadback,
+  functionAbi,
+  planRenounce,
+  recordStep,
+  recordTransaction,
+  remainingSteps,
+  requireApproval,
+  validateResumeParameters,
+} from '../../script/deploy-lib.ts';
+import {
+  PROBE_STEPS,
+  emptyProbeRecord,
+  evaluateExpiryBoundary,
+  nextProbeStep,
+  probeComplete,
+  probeGate,
+  recordProbeStep,
+} from '../../script/probe-lib.ts';
+import { connect, dec64, enc64, fund, setOperator } from '../support.ts';
+
+const DEPLOYER = '0x1111111111111111111111111111111111111111';
+const ROUTER = '0x2222222222222222222222222222222222222222';
+
+function existingWithStage(stage: string): any {
+  const state = emptyDeployState();
+  state.stage = stage;
+  return {
+    loContracts: { payrollRouter: ROUTER, auditorAccess: '0x3333333333333333333333333333333333333333' },
+    deployState: state,
+    deployer: DEPLOYER,
+    parameters: { keeper: '0x4444444444444444444444444444444444444444' },
+    transactions: [],
+  };
+}
+
+void describe('deploy script logic (audit findings 1, 2 and 4)', function () {
+  void it('refuses without the exact Shay approval flag', function () {
+    assert.throws(() => requireApproval({}, 'LO_ALLOW_TESTNET_DEPLOY', 'deploy'), /Refusing/);
+    assert.throws(
+      () => requireApproval({ LO_ALLOW_TESTNET_DEPLOY: 'yes' }, 'LO_ALLOW_TESTNET_DEPLOY', 'deploy'),
+      /Refusing/,
+    );
+    requireApproval({ LO_ALLOW_TESTNET_DEPLOY: 'shay-approved' }, 'LO_ALLOW_TESTNET_DEPLOY', 'deploy');
+    requireApproval({ LO_ALLOW_TESTNET_RENOUNCE: 'shay-approved' }, 'LO_ALLOW_TESTNET_RENOUNCE', 'renounce');
+    assert.throws(
+      () => requireApproval({ LO_ALLOW_TESTNET_DEPLOY: 'shay-approved' }, 'LO_ALLOW_TESTNET_RENOUNCE', 'renounce'),
+      /Refusing/,
+    );
+  });
+
+  void it('encrypts the ceiling with the SDK encryptValues shape from app/lib/fhe.ts', async function () {
+    const calls: any[] = [];
+    const client = {
+      encryptValues: async (input: any) => {
+        calls.push(input);
+        return { encryptedValues: ['0xabc'], inputProof: '0xproof' };
+      },
+    };
+    const enc = await encryptUint64WithSdk({
+      client,
+      contractAddress: ROUTER,
+      userAddress: DEPLOYER,
+      value: 5_000_000n,
+    });
+    assert.deepEqual(calls, [
+      {
+        values: [{ type: 'euint64', value: 5_000_000n }],
+        contractAddress: ROUTER,
+        userAddress: DEPLOYER,
+      },
+    ]);
+    assert.deepEqual(enc, { externalEuint64: '0xabc', inputProof: '0xproof' });
+    await assert.rejects(
+      encryptUint64WithSdk({
+        client: { encryptValues: async () => ({ encryptedValues: [], inputProof: '' }) },
+        contractAddress: ROUTER,
+        userAddress: DEPLOYER,
+        value: 1n,
+      }),
+      /Refusing to send setCeiling/,
+    );
+  });
+
+  void it('asserts receipt success and names the failed step', function () {
+    assertReceiptSuccess('wire:pool-router', { status: 'success' });
+    assert.throws(() => assertReceiptSuccess('wire:pool-router', { status: 'reverted' }), /wire:pool-router.*reverted/);
+    assert.throws(() => assertReceiptSuccess('wire:pool-router', null), /no transaction receipt/);
+  });
+
+  void it('resume state machine: fresh, resume, refuse second deploy, renounce stages', function () {
+    assert.equal(classifyExisting({}, 'deploy').action, 'fresh');
+    assert.equal(classifyExisting({ loContracts: {} }, 'deploy').action, 'fresh');
+    assert.equal(classifyExisting({}, 'renounce').action, 'refuse');
+    assert.equal(classifyExisting(existingWithStage('deploying'), 'deploy').action, 'resume');
+    assert.equal(classifyExisting(existingWithStage('deploying'), 'renounce').action, 'refuse');
+    const done = existingWithStage('deploy-complete-awaiting-e2e-and-renounce');
+    assert.equal(classifyExisting(done, 'deploy').action, 'refuse');
+    assert.match(classifyExisting(done, 'deploy').reason, /second full deploy/);
+    assert.equal(classifyExisting(done, 'renounce').action, 'renounce');
+    assert.equal(classifyExisting(existingWithStage('renouncing'), 'renounce').action, 'resume-renounce');
+    assert.equal(classifyExisting(existingWithStage('renouncing'), 'deploy').action, 'refuse');
+    assert.equal(classifyExisting(existingWithStage('complete'), 'deploy').action, 'refuse');
+    assert.equal(classifyExisting(existingWithStage('complete'), 'renounce').action, 'refuse');
+    assert.equal(
+      classifyExisting({ loContracts: { payrollRouter: ROUTER } }, 'deploy').action,
+      'refuse',
+    );
+  });
+
+  void it('resume skips completed steps and refuses changed parameters', function () {
+    const state = emptyDeployState();
+    recordStep(state, 'deploy:payrollRouter');
+    recordStep(state, 'wire:pool-router');
+    recordStep(state, 'wire:pool-router');
+    assert.deepEqual(state.completedSteps, ['deploy:payrollRouter', 'wire:pool-router']);
+    assert.deepEqual(
+      remainingSteps(state, ['deploy:payrollRouter', 'wire:pool-router', 'wire:issuer']),
+      ['wire:issuer'],
+    );
+    const transactions: Array<{ label: string; hash: string }> = [];
+    recordTransaction(transactions, 'wire:issuer', '0x1');
+    recordTransaction(transactions, 'wire:issuer', '0x2');
+    assert.deepEqual(transactions, [{ label: 'wire:issuer', hash: '0x2' }]);
+    assert.deepEqual(validateResumeParameters({ keeper: '0xa' }, { keeper: '0xa' }), []);
+    assert.equal(validateResumeParameters({ keeper: '0xa' }, { keeper: '0xb' }).length, 1);
+  });
+
+  void it('read-back check lists plain failures, failed steps and optional warnings', function () {
+    const result = evaluateReadback([
+      { label: 'advancePool.router', step: 'wire:pool-router', expected: ROUTER, actual: ROUTER.toLowerCase(), kind: 'address' },
+      { label: 'payrollRouter.advancePool', step: 'wire:router-pool', expected: ROUTER, actual: ZERO_ADDRESS, kind: 'address' },
+      { label: 'credentialRegistry.isIssuer(issuer)', step: 'wire:issuer', expected: 'true', actual: 'false', kind: 'bool' },
+      { label: 'advancePool ceiling handle set', step: 'wire:pool-ceiling', expected: 'nonzero handle', actual: '0x' + '0'.repeat(64), kind: 'nonzero-handle' },
+      { label: 'invoiceFactoring ceiling ceilingSet flag', expected: 'true', actual: undefined, kind: 'optional-bool' },
+      { label: 'periodTotals.keeper', step: 'wire:period-keeper', expected: ROUTER, actual: undefined, kind: 'address' },
+    ]);
+    assert.equal(result.failures.length, 4);
+    assert.match(result.failures[0], /payrollRouter\.advancePool: expected/);
+    assert.deepEqual(result.failedSteps, ['wire:router-pool', 'wire:issuer', 'wire:pool-ceiling', 'wire:period-keeper']);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /not readable/);
+    const clean = evaluateReadback([
+      { label: 'advancePool.router', expected: ROUTER, actual: ROUTER, kind: 'address' },
+    ]);
+    assert.deepEqual(clean, { failures: [], warnings: [], failedSteps: [] });
+  });
+
+  void it('renounce plan never includes AuditorAccess and hard refuses it', function () {
+    assert.throws(() => assertRenounceAllowed('auditorAccess'), /Refusing to renounce.*AuditorAccess/);
+    assert.throws(() => assertRenounceAllowed('token'), /unknown contract key/);
+    for (const key of SYSTEM_CONTRACT_KEYS) assertRenounceAllowed(key);
+    assert.equal((SYSTEM_CONTRACT_KEYS as readonly string[]).includes('auditorAccess'), false);
+    const addresses: Record<string, string> = {};
+    const owners: Record<string, string> = {};
+    SYSTEM_CONTRACT_KEYS.forEach((key, index) => {
+      addresses[key] = `0x${String(index + 1).repeat(40)}`;
+      owners[key] = DEPLOYER;
+    });
+    addresses.auditorAccess = '0x3333333333333333333333333333333333333333';
+    owners.auditorAccess = DEPLOYER;
+    const plan = planRenounce(addresses, owners, DEPLOYER);
+    assert.deepEqual(plan.toRenounce, [...SYSTEM_CONTRACT_KEYS]);
+    assert.deepEqual(plan.failures, []);
+    // Resume: already renounced contracts are skipped, foreign owners fail.
+    owners.advancePool = ZERO_ADDRESS;
+    owners.payrollRouter = '0x9999999999999999999999999999999999999999';
+    const resumed = planRenounce(addresses, owners, DEPLOYER);
+    assert.deepEqual(resumed.alreadyRenounced, ['advancePool']);
+    assert.equal(resumed.toRenounce.includes('advancePool'), false);
+    assert.equal(resumed.failures.length, 1);
+    assert.match(resumed.failures[0], /payrollRouter.*not the deployer/);
+  });
+
+  void it('staged sequence sets keeper and issuer, verifies, runs end to end, then renounces', function () {
+    const order = [...STAGED_SEQUENCE];
+    assert.ok(order.indexOf('set-keeper-and-issuer') < order.indexOf('verify-wiring-readback'));
+    assert.ok(order.indexOf('verify-wiring-readback') < order.indexOf('end-to-end-run'));
+    assert.ok(order.indexOf('end-to-end-run') < order.indexOf('renounce-system-contracts'));
+    assert.equal(order[order.length - 1], 'renounce-system-contracts');
+  });
+
+  void it('central setter registry carries the assumed ceiling and keeper setters', function () {
+    assert.equal(CONTRACT_SETTERS.advancePool.setCeiling, 'setCeiling');
+    assert.equal(CONTRACT_SETTERS.invoiceFactoring.setCeiling, 'setCeiling');
+    assert.equal(CONTRACT_SETTERS.payrollRouter.setKeeper, 'setKeeper');
+    const ceilingAbi: any = functionAbi('setCeiling');
+    assert.deepEqual(ceilingAbi[0].inputs.map((input: any) => input.type), ['bytes32', 'bytes']);
+    assert.throws(() => functionAbi('setSomethingElse'), /No ABI fragment/);
+  });
+});
+
+void describe('probe script logic (audit finding 3)', function () {
+  void it('refuses BSC testnet without the Shay approval flag, dry-runs locally', function () {
+    assert.equal(probeGate({ wantsBscTestnet: true, env: {} }).action, 'refuse');
+    assert.equal(
+      probeGate({ wantsBscTestnet: true, env: { LO_ALLOW_TESTNET_PROBE: 'yes' } }).action,
+      'refuse',
+    );
+    assert.equal(
+      probeGate({ wantsBscTestnet: false, chainId: 97, env: {} }).action,
+      'refuse',
+    );
+    assert.equal(
+      probeGate({ wantsBscTestnet: true, chainId: 97, env: { LO_ALLOW_TESTNET_PROBE: 'shay-approved' } }).action,
+      'run',
+    );
+    assert.equal(probeGate({ wantsBscTestnet: false, chainId: 31337, env: {} }).action, 'dry-run');
+    assert.equal(probeGate({ wantsBscTestnet: false, chainId: 1, env: {} }).action, 'refuse');
+  });
+
+  void it('checklist order, recording, resume and completion', function () {
+    assert.deepEqual(
+      PROBE_STEPS.map((step) => step.id),
+      [
+        'privy-sign-in-wallet',
+        'drip',
+        'encrypt-values-accepted',
+        'operator-handle-usable',
+        'operator-expiry-boundary',
+        'user-decrypt',
+        'delegate-and-revoke',
+      ],
+    );
+    const record = emptyProbeRecord(97);
+    assert.equal(nextProbeStep(record)?.id, 'privy-sign-in-wallet');
+    assert.equal(probeComplete(record), false);
+    recordProbeStep(record, 'privy-sign-in-wallet', { status: 'passed', detail: 'wallet created' });
+    recordProbeStep(record, 'drip', { status: 'failed', detail: 'zero balance' });
+    assert.equal(nextProbeStep(record)?.id, 'drip');
+    assert.match(record.steps.drip.nextStep ?? '', /drip/);
+    recordProbeStep(record, 'drip', { status: 'passed', detail: 'funded' });
+    assert.equal(record.steps.drip.nextStep, undefined);
+    for (const step of PROBE_STEPS.slice(2)) {
+      recordProbeStep(record, step.id, { status: 'passed', detail: 'ok' });
+    }
+    assert.equal(nextProbeStep(record), null);
+    assert.equal(probeComplete(record), true);
+    assert.throws(
+      () => recordProbeStep(record, 'nope', { status: 'passed', detail: 'x' }),
+      /Unknown probe step/,
+    );
+  });
+
+  void it('expiry boundary only passes on the exact second', function () {
+    assert.equal(
+      evaluateExpiryBoundary({ until: 100, observedBlockTimestamp: 100, isOperator: true }).status,
+      'passed',
+    );
+    assert.equal(
+      evaluateExpiryBoundary({ until: 100, observedBlockTimestamp: 100, isOperator: false }).status,
+      'passed',
+    );
+    assert.equal(
+      evaluateExpiryBoundary({ until: 100, observedBlockTimestamp: 103, isOperator: false }).status,
+      'inconclusive',
+    );
+    assert.equal(
+      evaluateExpiryBoundary({ until: 100, observedBlockTimestamp: 103, isOperator: true }).status,
+      'failed',
+    );
+    assert.equal(
+      evaluateExpiryBoundary({ until: 100, observedBlockTimestamp: 99, isOperator: true }).status,
+      'inconclusive',
+    );
+  });
+});
+
+void describe('LoOperatorProbe (local FHE mock)', async function () {
+  const connection = await connect();
+
+  void it('as operator, transfers and FHE.adds the returned handle, deployer decrypts the total', async function () {
+    const { viem } = connection;
+    const [holder, recipient, stranger] = await viem.getWalletClients();
+    const usd = await viem.deployContract('MockUSD');
+    const token = await viem.deployContract('MockConfidentialToken', [usd.address]);
+    const probe = await viem.deployContract('LoOperatorProbe', [token.address]);
+    const ctx: any = { connection, fhevm: connection.fhevm, viem, pc: await viem.getPublicClient(), usd, token };
+
+    await fund(ctx, holder, 10_000n);
+    await setOperator(ctx, holder, probe.address);
+    assert.equal(
+      await token.read.isOperator([holder.account.address, probe.address]),
+      true,
+    );
+
+    const enc = await enc64(ctx, probe.address, holder, 1_000n);
+    await probe.write.run(
+      [holder.account.address, recipient.account.address, enc.externalEuint64, enc.inputProof],
+      { account: holder.account },
+    );
+    assert.equal(await probe.read.hasResult(), true);
+    const totalHandle = await probe.read.probeTotalHandle();
+    assert.equal(await dec64(ctx, probe, totalHandle, holder), 1_000n);
+    const transferredHandle = await probe.read.lastTransferredHandle();
+    assert.equal(await dec64(ctx, probe, transferredHandle, holder), 1_000n);
+
+    // Only the deployer may run the probe.
+    const enc2 = await enc64(ctx, probe.address, stranger, 1n);
+    await assert.rejects(
+      probe.write.run(
+        [holder.account.address, recipient.account.address, enc2.externalEuint64, enc2.inputProof],
+        { account: stranger.account },
+      ),
+    );
+  });
+});

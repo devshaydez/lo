@@ -1,0 +1,193 @@
+// Pure checklist logic for script/probe.ts: the staged probe steps in
+// order, the probe record shape, resume behaviour and the operator
+// expiry boundary evaluation. No network and no filesystem here, so the
+// refusal and checklist rules are unit tested with mocks in
+// test/unit/DeployScript.ts. Nothing in this file sends a transaction.
+import { hasApproval } from './deploy-lib.ts';
+
+export interface ProbeStep {
+  id: string;
+  title: string;
+  nextStepOnFailure: string;
+}
+
+// The staged probe checklist, in order. Each step records its result to
+// the probe record file and the script stops on the first failure or
+// inconclusive result with the plain next step named here.
+export const PROBE_STEPS: ProbeStep[] = [
+  {
+    id: 'privy-sign-in-wallet',
+    title: 'Privy email sign-in creates a wallet',
+    nextStepOnFailure:
+      'Sign in through the app with email, confirm an embedded wallet was created, set ' +
+      'LO_PROBE_PRIVY_WALLET_ADDRESS to that wallet and LO_PROBE_PRIVY_CONFIRMED=shay-approved, then rerun the probe.',
+  },
+  {
+    id: 'drip',
+    title: 'Drip funds the Privy wallet with tBNB',
+    nextStepOnFailure:
+      'Run the app drip for the Privy wallet, or set LO_PROBE_DRIP_TX_HASH to the drip transaction, then rerun the probe. ' +
+      'The wallet needs a tBNB balance above zero.',
+  },
+  {
+    id: 'encrypt-values-accepted',
+    title: 'encryptValues input is accepted by LoProbe.add',
+    nextStepOnFailure:
+      'Check the @fhevm/sdk encryptValues call shape against app/lib/fhe.ts and the relayer reachability, then rerun the probe. ' +
+      'Do not deploy Lo until encrypted inputs are accepted.',
+  },
+  {
+    id: 'operator-handle-usable',
+    title: 'Operator confidentialTransferFrom returns a usable handle',
+    nextStepOnFailure:
+      'Fund the holder wallet with cUSDCMock (mint USDCMock, approve, wrap), confirm the operator grant, then rerun the probe. ' +
+      'If the transfer landed but FHE.add on the returned handle reverted, the token does not grant transient access ' +
+      'to the calling operator and the Lo contracts need a redesign before deployment.',
+  },
+  {
+    id: 'operator-expiry-boundary',
+    title: 'Operator expiry boundary second',
+    nextStepOnFailure:
+      'Rerun the probe to retry the boundary step with a fresh short expiry. ' +
+      'Lo code must keep executing strictly before expiry until this step proves the boundary second.',
+  },
+  {
+    id: 'user-decrypt',
+    title: 'User decrypt of probe handles',
+    nextStepOnFailure:
+      'Check the decryption permit signing against app/lib/fhe.ts userDecryptHandles, then rerun the probe.',
+  },
+  {
+    id: 'delegate-and-revoke',
+    title: 'AuditorAccess delegate then revoke',
+    nextStepOnFailure:
+      'Set LO_PROBE_DELEGATE_ADDRESS to a distinct accountant address and rerun the probe. ' +
+      'Delegate and revoke need separate blocks for the same tuple.',
+  },
+];
+
+export interface ProbeStepResult {
+  status: 'pending' | 'passed' | 'failed' | 'inconclusive';
+  detail: string;
+  nextStep?: string;
+  transactions?: string[];
+  data?: Record<string, string>;
+}
+
+export interface ProbeRecord {
+  network: string;
+  chainId: number;
+  holder?: string;
+  contracts: Record<string, string>;
+  steps: Record<string, ProbeStepResult>;
+  note: string;
+}
+
+export function emptyProbeRecord(chainId: number): ProbeRecord {
+  const steps: Record<string, ProbeStepResult> = {};
+  for (const step of PROBE_STEPS) steps[step.id] = { status: 'pending', detail: 'Not run yet.' };
+  return {
+    network: chainId === 97 ? 'bscTestnet' : 'local',
+    chainId,
+    contracts: {},
+    steps,
+    note: 'Staged probe record written by script/probe.ts. A passed step is skipped on rerun.',
+  };
+}
+
+export function recordProbeStep(
+  record: ProbeRecord,
+  stepId: string,
+  result: ProbeStepResult,
+): ProbeRecord {
+  const step = PROBE_STEPS.find((entry) => entry.id === stepId);
+  if (!step) throw new Error(`Unknown probe step ${stepId}.`);
+  record.steps[stepId] = {
+    ...result,
+    nextStep:
+      result.status === 'passed' ? undefined : (result.nextStep ?? step.nextStepOnFailure),
+  };
+  return record;
+}
+
+// First step that is not passed, in checklist order. A failed or
+// inconclusive step is retried on rerun; passed steps are skipped.
+export function nextProbeStep(record: ProbeRecord): ProbeStep | null {
+  for (const step of PROBE_STEPS) {
+    if (record.steps[step.id]?.status !== 'passed') return step;
+  }
+  return null;
+}
+
+export function probeComplete(record: ProbeRecord): boolean {
+  return nextProbeStep(record) === null;
+}
+
+// Refusal gate, same pattern as the deploy script: BSC testnet needs
+// the exact Shay approval flag. A local run is a dry run that only
+// prints the checklist and sends nothing.
+export function probeGate(args: {
+  wantsBscTestnet: boolean;
+  chainId?: number;
+  env: Record<string, string | undefined>;
+}): { action: 'run' | 'dry-run' | 'refuse'; reason: string } {
+  const approved = hasApproval(args.env, 'LO_ALLOW_TESTNET_PROBE');
+  if (args.wantsBscTestnet || args.chainId === 97) {
+    if (!approved) {
+      return {
+        action: 'refuse',
+        reason:
+          'Refusing to run the probe against BSC testnet. Set LO_ALLOW_TESTNET_PROBE=shay-approved ' +
+          'only when Shay has approved the staged probe himself.',
+      };
+    }
+    return { action: 'run', reason: 'Shay approval flag present for the BSC testnet probe.' };
+  }
+  if (args.chainId !== undefined && args.chainId !== 31337) {
+    return { action: 'refuse', reason: `Refusing to probe unsupported chain ${args.chainId}. Lo is BSC testnet only.` };
+  }
+  return {
+    action: 'dry-run',
+    reason: 'Local dry run: prints the checklist and sends no transaction. The real probe runs on BSC testnet with Shay approval.',
+  };
+}
+
+// Operator expiry boundary evaluation. The exact boundary second is
+// only proven by a read in a block whose timestamp equals the expiry.
+// A later block with the operator already invalid is inconclusive, not
+// a pass, because it does not answer the boundary question. An operator
+// still valid after expiry is a failure worth stopping for.
+export function evaluateExpiryBoundary(args: {
+  until: number;
+  observedBlockTimestamp: number;
+  isOperator: boolean;
+}): { status: 'passed' | 'failed' | 'inconclusive'; detail: string } {
+  if (args.observedBlockTimestamp === args.until) {
+    return {
+      status: 'passed',
+      detail: args.isOperator
+        ? `Operator was still valid in the block at the exact expiry second ${args.until}.`
+        : `Operator was already invalid in the block at the exact expiry second ${args.until}.`,
+    };
+  }
+  if (args.observedBlockTimestamp > args.until && args.isOperator) {
+    return {
+      status: 'failed',
+      detail:
+        `Operator was still valid at block timestamp ${args.observedBlockTimestamp}, after expiry ${args.until}. ` +
+        'Lo expiry checks cannot rely on the token grant ending on time.',
+    };
+  }
+  if (args.observedBlockTimestamp > args.until) {
+    return {
+      status: 'inconclusive',
+      detail:
+        `First block at or after expiry landed at ${args.observedBlockTimestamp}, past the boundary second ${args.until}, ` +
+        'and the operator was invalid there. The exact boundary second was not observed.',
+    };
+  }
+  return {
+    status: 'inconclusive',
+    detail: `Observed block timestamp ${args.observedBlockTimestamp} is before expiry ${args.until}. The boundary was not reached.`,
+  };
+}
