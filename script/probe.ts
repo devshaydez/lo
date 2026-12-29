@@ -25,6 +25,13 @@
 //   7. User decrypt of the probe totals back to the amounts sent
 //   8. AuditorAccess delegate, read back, revoke, read back
 //
+// Chain-only mode (Shay approved 2026-12-29): with
+// LO_PROBE_CHAIN_ONLY=shay-approved the chain steps 3 to 8 run before
+// the Privy app exists, steps 1 and 2 are recorded pending and never
+// passed, and the holder is auto-funded with test cUSDCMock when it
+// has no balance handle. Rerun without the flag once Privy exists;
+// steps 1 and 2 remain required before the full deploy.
+//
 // Local dry run:  npx hardhat run script/probe.ts
 // Future testnet: LO_ALLOW_TESTNET_PROBE=shay-approved npx hardhat run script/probe.ts --network bscTestnet
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -42,7 +49,13 @@ import {
   PROBE_MULDIV_CHUNK,
   PROBE_MULDIV_DIVISOR,
   PROBE_MULDIV_POSITION,
+  CHAIN_ONLY_PENDING_STEP_IDS,
+  PROBE_FUND_AMOUNT,
   PROBE_STEPS,
+  evaluateHolderGasPreflight,
+  holderFundingNeeded,
+  markChainOnlyPending,
+  probeChainOnly,
   probeMulDivExpected,
   emptyProbeRecord,
   evaluateExpiryBoundary,
@@ -54,6 +67,7 @@ import {
 } from './probe-lib.ts';
 
 const C_USDC_MOCK = '0xbD875FBC6048461f703691793049Da082CeF9e78';
+const USDC_MOCK = '0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC';
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const ZERO_HANDLE = '0x0000000000000000000000000000000000000000000000000000000000000000';
 const PROBE_ADD_AMOUNT = 12345n;
@@ -62,6 +76,12 @@ const TOKEN_ABI = [
   { type: 'function', name: 'isOperator', stateMutability: 'view', inputs: [{ name: 'holder', type: 'address' }, { name: 'spender', type: 'address' }], outputs: [{ name: '', type: 'bool' }] },
   { type: 'function', name: 'setOperator', stateMutability: 'nonpayable', inputs: [{ name: 'operator', type: 'address' }, { name: 'until', type: 'uint48' }], outputs: [] },
   { type: 'function', name: 'confidentialBalanceOf', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ name: '', type: 'bytes32' }] },
+  { type: 'function', name: 'wrap', stateMutability: 'nonpayable', inputs: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }], outputs: [{ name: '', type: 'bytes32' }] },
+] as const;
+
+const UNDERLYING_ABI = [
+  { type: 'function', name: 'mint', stateMutability: 'nonpayable', inputs: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }], outputs: [] },
+  { type: 'function', name: 'approve', stateMutability: 'nonpayable', inputs: [{ name: 'spender', type: 'address' }, { name: 'amount', type: 'uint256' }], outputs: [{ name: '', type: 'bool' }] },
 ] as const;
 
 const LO_PROBE_ABI = [
@@ -100,6 +120,7 @@ async function main(): Promise<void> {
       console.log(`   On failure: ${step.nextStepOnFailure}`);
     });
     console.log('Real probe: LO_ALLOW_TESTNET_PROBE=shay-approved npx hardhat run script/probe.ts --network bscTestnet');
+    console.log('Chain-only probe (steps 3 to 8, Privy steps pending): LO_ALLOW_TESTNET_PROBE=shay-approved LO_PROBE_CHAIN_ONLY=shay-approved npx hardhat run script/probe.ts --network bscTestnet');
     return;
   }
   requireApproval(process.env, 'LO_ALLOW_TESTNET_PROBE', 'run the probe against BSC testnet');
@@ -109,11 +130,11 @@ async function main(): Promise<void> {
   if (privyWallet && !ADDRESS_RE.test(privyWallet)) {
     throw new Error('LO_PROBE_PRIVY_WALLET_ADDRESS must be an address.');
   }
-  const recipient = process.env.LO_PROBE_RECIPIENT_ADDRESS ?? privyWallet;
+  let recipient = process.env.LO_PROBE_RECIPIENT_ADDRESS ?? privyWallet;
   if (recipient && !ADDRESS_RE.test(recipient)) {
     throw new Error('LO_PROBE_RECIPIENT_ADDRESS must be an address.');
   }
-  const delegate = process.env.LO_PROBE_DELEGATE_ADDRESS;
+  let delegate = process.env.LO_PROBE_DELEGATE_ADDRESS;
   if (delegate && !ADDRESS_RE.test(delegate)) {
     throw new Error('LO_PROBE_DELEGATE_ADDRESS must be an address.');
   }
@@ -127,6 +148,7 @@ async function main(): Promise<void> {
   }
   const probeAmount = BigInt(probeAmountRaw);
   const recordPath = process.env.LO_PROBE_RECORD_PATH ?? 'probe-record.json';
+  const chainOnly = probeChainOnly(process.env);
 
   const connection: any = await network.create();
   const { viem } = connection;
@@ -136,6 +158,19 @@ async function main(): Promise<void> {
   if (chainGate.action !== 'run') throw new Error(chainGate.reason);
   const [holder] = await viem.getWalletClients();
   const holderAddress: string = holder.account.address;
+  if (chainOnly) {
+    // No Privy wallet yet: the operator transfer recipient defaults to
+    // the holder itself and the delegate to the recipient when that is
+    // a distinct address. Env values always win.
+    recipient = recipient ?? holderAddress;
+    if (!delegate && recipient.toLowerCase() !== holderAddress.toLowerCase()) {
+      delegate = recipient;
+    }
+    const holderBalance = await pc.getBalance({ address: holderAddress });
+    const preflight = evaluateHolderGasPreflight({ holderAddress, balanceWei: holderBalance });
+    if (!preflight.ok) throw new Error(preflight.reason);
+    console.log(`Chain-only probe mode. ${preflight.reason}`);
+  }
 
   const record: ProbeRecord = existsSync(recordPath)
     ? JSON.parse(readFileSync(recordPath, 'utf8'))
@@ -234,12 +269,18 @@ async function main(): Promise<void> {
   }
 
   console.log(`Lo staged probe: BSC TESTNET chain ${chainId}, holder ${holderAddress}, record ${recordPath}`);
-  const pending = nextProbeStep(record);
+  const pending = nextProbeStep(record, {
+    skipStepIds: chainOnly ? CHAIN_ONLY_PENDING_STEP_IDS : [],
+  });
   console.log(pending ? `Starting at step ${pending.id}.` : 'All probe steps already passed.');
 
   // 1. Privy sign-in wallet. The script cannot sign in for Shay, so this
   // step records his confirmation and reads the wallet balance.
-  if (!alreadyPassed('privy-sign-in-wallet')) {
+  if (chainOnly) {
+    for (const stepId of markChainOnlyPending(record)) save(stepId);
+    console.log('Chain-only mode: Privy steps recorded pending, running chain steps 3 to 8.');
+  }
+  if (!chainOnly && !alreadyPassed('privy-sign-in-wallet')) {
     if (!privyWallet) {
       fail('privy-sign-in-wallet', 'LO_PROBE_PRIVY_WALLET_ADDRESS is not set, so no Privy wallet is recorded.');
     }
@@ -258,7 +299,7 @@ async function main(): Promise<void> {
 
   // 2. Drip. Evidence is the drip transaction receipt when given, else a
   // tBNB balance above zero on the Privy wallet.
-  if (!alreadyPassed('drip')) {
+  if (!chainOnly && !alreadyPassed('drip')) {
     const wallet = record.contracts.privyWallet ?? privyWallet;
     if (!wallet) fail('drip', 'No Privy wallet recorded, so the drip cannot be checked.');
     if (dripTxHash) {
@@ -326,16 +367,36 @@ async function main(): Promise<void> {
     if (!recipient) {
       fail('operator-handle-usable', 'No recipient address. Set LO_PROBE_RECIPIENT_ADDRESS or the Privy wallet address.');
     }
-    const balanceHandle = await pc.readContract({
+    const transactions: string[] = [];
+    let balanceHandle = await pc.readContract({
       address: C_USDC_MOCK, abi: TOKEN_ABI, functionName: 'confidentialBalanceOf', args: [holderAddress],
     });
+    const fundedNow = holderFundingNeeded(balanceHandle ? String(balanceHandle) : null);
+    if (fundedNow) {
+      // Test money, no value: mint USDCMock (permissionless), approve
+      // the wrapper and wrap the probe fund amount from the holder
+      // wallet, each receipt confirmed and recorded below.
+      console.log(`Holder has no cUSDCMock balance handle. Funding with ${PROBE_FUND_AMOUNT} micro units of test money.`);
+      for (const [label, address, abi, functionName, args] of [
+        ['probe:fund-mint', USDC_MOCK, UNDERLYING_ABI, 'mint', [holderAddress, PROBE_FUND_AMOUNT]],
+        ['probe:fund-approve', USDC_MOCK, UNDERLYING_ABI, 'approve', [C_USDC_MOCK, PROBE_FUND_AMOUNT]],
+        ['probe:fund-wrap', C_USDC_MOCK, TOKEN_ABI, 'wrap', [holderAddress, PROBE_FUND_AMOUNT]],
+      ] as const) {
+        const { request } = await pc.simulateContract({
+          address, abi, functionName, args, account: holderAddress,
+        });
+        transactions.push(await send(label, request));
+      }
+      balanceHandle = await pc.readContract({
+        address: C_USDC_MOCK, abi: TOKEN_ABI, functionName: 'confidentialBalanceOf', args: [holderAddress],
+      });
+    }
     if (!balanceHandle || balanceHandle === ZERO_HANDLE) {
       fail(
         'operator-handle-usable',
-        `Holder ${holderAddress} has no cUSDCMock balance handle, so there is nothing to transfer. Fund the holder first.`,
+        `Holder ${holderAddress} has no cUSDCMock balance handle even after test funding, so there is nothing to transfer.`,
       );
     }
-    const transactions: string[] = [];
     const block = await pc.getBlock();
     const until = Number(block.timestamp) + 3600;
     const isOperator = await pc.readContract({
@@ -383,6 +444,7 @@ async function main(): Promise<void> {
           transferredHandle: String(transferredHandle),
           probeTotalHandle: String(totalHandle),
           recipient: recipient as string,
+          fundAmount: fundedNow ? PROBE_FUND_AMOUNT.toString() : '0',
         },
       },
     );
@@ -592,6 +654,17 @@ async function main(): Promise<void> {
   }
 
   if (!probeComplete(record)) {
+    const chainStep = nextProbeStep(record, {
+      skipStepIds: chainOnly ? CHAIN_ONLY_PENDING_STEP_IDS : [],
+    });
+    if (chainOnly && chainStep === null) {
+      console.log('Chain-only probe complete: chain steps 3 to 8 passed and are recorded.');
+      console.log(
+        'Privy steps 1 and 2 stay pending, never passed. Rerun without LO_PROBE_CHAIN_ONLY ' +
+          'once the Privy app exists. They remain required before the full deploy.',
+      );
+      return;
+    }
     const step = nextProbeStep(record);
     throw new Error(`Probe stopped before completion. Next step: ${step?.id}. ${step?.nextStepOnFailure}`);
   }

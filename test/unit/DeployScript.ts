@@ -29,6 +29,8 @@ import {
   validateResumeParameters,
 } from '../../script/deploy-lib.ts';
 import {
+  CHAIN_ONLY_PENDING_STEP_IDS,
+  PROBE_FUND_AMOUNT,
   PROBE_MULDIV_CHUNK,
   PROBE_MULDIV_DIVISOR,
   PROBE_MULDIV_POSITION,
@@ -36,6 +38,10 @@ import {
   probeMulDivExpected,
   emptyProbeRecord,
   evaluateExpiryBoundary,
+  evaluateHolderGasPreflight,
+  holderFundingNeeded,
+  markChainOnlyPending,
+  probeChainOnly,
   nextProbeStep,
   probeComplete,
   probeGate,
@@ -331,6 +337,62 @@ void describe('probe script logic (audit finding 3)', function () {
       () => recordProbeStep(record, 'nope', { status: 'passed', detail: 'x' }),
       /Unknown probe step/,
     );
+  });
+
+  void it('chain-only mode records Privy steps pending and runs chain steps first', function () {
+    assert.equal(probeChainOnly({}), false);
+    assert.equal(probeChainOnly({ LO_PROBE_CHAIN_ONLY: 'yes' }), false);
+    assert.equal(probeChainOnly({ LO_PROBE_CHAIN_ONLY: 'shay-approved' }), true);
+    const record = emptyProbeRecord(97);
+    assert.deepEqual(markChainOnlyPending(record), CHAIN_ONLY_PENDING_STEP_IDS);
+    for (const stepId of CHAIN_ONLY_PENDING_STEP_IDS) {
+      assert.equal(record.steps[stepId].status, 'pending');
+      assert.match(record.steps[stepId].detail, /Privy app is not created yet/);
+    }
+    // Pending is not passed: completion still requires the Privy steps,
+    // and a plain rerun starts at step 1 again.
+    assert.equal(probeComplete(record), false);
+    assert.equal(nextProbeStep(record)?.id, 'privy-sign-in-wallet');
+    assert.equal(
+      nextProbeStep(record, { skipStepIds: CHAIN_ONLY_PENDING_STEP_IDS })?.id,
+      'encrypt-values-accepted',
+    );
+    for (const step of PROBE_STEPS.slice(2)) {
+      recordProbeStep(record, step.id, { status: 'passed', detail: 'ok' });
+    }
+    assert.equal(nextProbeStep(record, { skipStepIds: CHAIN_ONLY_PENDING_STEP_IDS }), null);
+    assert.equal(probeComplete(record), false);
+    // Later Privy rerun passes steps 1 and 2 normally.
+    recordProbeStep(record, 'privy-sign-in-wallet', { status: 'passed', detail: 'wallet created' });
+    recordProbeStep(record, 'drip', { status: 'passed', detail: 'funded' });
+    assert.equal(probeComplete(record), true);
+    // Already passed Privy steps are never marked back to pending.
+    assert.deepEqual(markChainOnlyPending(record), []);
+    assert.equal(record.steps.drip.status, 'passed');
+  });
+
+  void it('holder funding runs only without a balance handle', function () {
+    assert.equal(holderFundingNeeded(null), true);
+    assert.equal(holderFundingNeeded(undefined), true);
+    assert.equal(holderFundingNeeded(''), true);
+    assert.equal(
+      holderFundingNeeded('0x0000000000000000000000000000000000000000000000000000000000000000'),
+      true,
+    );
+    assert.equal(
+      holderFundingNeeded('0x1111111111111111111111111111111111111111111111111111111111111111'),
+      false,
+    );
+    assert.equal(PROBE_FUND_AMOUNT, 100_000n);
+  });
+
+  void it('chain-only gas preflight refuses a zero tBNB holder by address', function () {
+    const holder = '0x1111111111111111111111111111111111111111';
+    const refused = evaluateHolderGasPreflight({ holderAddress: holder, balanceWei: 0n });
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, new RegExp(holder));
+    assert.match(refused.reason, /zero tBNB/);
+    assert.equal(evaluateHolderGasPreflight({ holderAddress: holder, balanceWei: 1n }).ok, true);
   });
 
   void it('mulDiv probe values give an exact nonzero expected result', function () {

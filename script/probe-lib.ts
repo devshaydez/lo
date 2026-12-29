@@ -134,11 +134,77 @@ export function recordProbeStep(
 
 // First step that is not passed, in checklist order. A failed or
 // inconclusive step is retried on rerun; passed steps are skipped.
-export function nextProbeStep(record: ProbeRecord): ProbeStep | null {
+// skipStepIds is for chain-only mode: the Privy steps stay pending in
+// the record and are skipped for execution order only. They are never
+// treated as passed, and probeComplete still requires them.
+export function nextProbeStep(
+  record: ProbeRecord,
+  options: { skipStepIds?: string[] } = {},
+): ProbeStep | null {
   for (const step of PROBE_STEPS) {
+    if (options.skipStepIds?.includes(step.id)) continue;
     if (record.steps[step.id]?.status !== 'passed') return step;
   }
   return null;
+}
+
+// Chain-only mode, approved by Shay on 2026-12-29: the Privy app does
+// not exist yet, so steps 1 and 2 cannot pass honestly. With
+// LO_PROBE_CHAIN_ONLY=shay-approved the chain steps 3 to 8 run now and
+// the Privy steps are recorded pending, never passed. A later rerun
+// without the flag, with the Privy env set, passes steps 1 and 2 the
+// normal way. The Privy steps remain required before the full deploy.
+export const CHAIN_ONLY_PENDING_STEP_IDS = ['privy-sign-in-wallet', 'drip'];
+
+export function probeChainOnly(env: Record<string, string | undefined>): boolean {
+  return hasApproval(env, 'LO_PROBE_CHAIN_ONLY');
+}
+
+export function markChainOnlyPending(record: ProbeRecord): string[] {
+  const marked: string[] = [];
+  for (const stepId of CHAIN_ONLY_PENDING_STEP_IDS) {
+    if (record.steps[stepId]?.status === 'passed') continue;
+    recordProbeStep(record, stepId, {
+      status: 'pending',
+      detail:
+        'Pending: the Privy app is not created yet, so this step cannot pass honestly. ' +
+        'Chain-only probe mode ran the chain steps first. Rerun without LO_PROBE_CHAIN_ONLY ' +
+        'once the Privy app exists. This step remains required before the full deploy.',
+    });
+    marked.push(stepId);
+  }
+  return marked;
+}
+
+// Holder funding for the operator step. Test money only, no value: if
+// the holder has no cUSDCMock balance handle, the probe mints USDCMock
+// (permissionless), approves the wrapper and wraps this amount from
+// the holder wallet, each receipt confirmed and recorded. An existing
+// balance handle means funding is skipped.
+export const PROBE_FUND_AMOUNT = 100_000n;
+export const ZERO_HANDLE =
+  '0x0000000000000000000000000000000000000000000000000000000000000000';
+
+export function holderFundingNeeded(balanceHandle: string | null | undefined): boolean {
+  return !balanceHandle || balanceHandle === ZERO_HANDLE;
+}
+
+// Chain-only preflight: the holder pays gas for every chain step, so a
+// zero tBNB balance refuses plainly, naming the holder address, before
+// any transaction is sent.
+export function evaluateHolderGasPreflight(args: {
+  holderAddress: string;
+  balanceWei: bigint;
+}): { ok: boolean; reason: string } {
+  if (args.balanceWei > 0n) {
+    return { ok: true, reason: `Holder ${args.holderAddress} holds ${args.balanceWei} wei of tBNB.` };
+  }
+  return {
+    ok: false,
+    reason:
+      `Refusing chain-only probe: holder ${args.holderAddress} has zero tBNB balance. ` +
+      'Fund the holder wallet with tBNB from a faucet first, then rerun.',
+  };
 }
 
 export function probeComplete(record: ProbeRecord): boolean {
