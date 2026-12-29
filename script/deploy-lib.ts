@@ -9,22 +9,18 @@
 // script/. If the contracts workstream lands a different name, this file
 // is the only script file that changes.
 //
-// ABI assumptions about the concurrent contracts workstream, stated
-// plainly so they can be checked at merge time:
-// - InvoiceFactoring gains an encrypted per-contractor ceiling with the
-//   same shape as AdvancePool: setCeiling(externalEuint64, bytes),
-//   ceilingHandle() returning the handle, and ceilingSet() returning a
-//   bool that is true once a ceiling was set. AdvancePool is assumed to
-//   gain the same ceilingSet() bool. If ceilingSet() is absent the
-//   read-back check warns and relies on the recorded setCeiling
-//   transaction instead of failing.
-// - PayrollRouter gains a keeper registration setter for the
-//   executeScheduled payer-or-keeper restriction:
-//   setKeeper(address) plus a public keeper() getter, same shape as
-//   AdvancePool and PeriodTotals.
+// Contract names confirmed against the merged contracts:
+// - AdvancePool and InvoiceFactoring both carry setCeiling(externalEuint64,
+//   bytes), ceilingHandle() and ceilingSet() returning true once a ceiling
+//   was set. The read-back asserts ceilingSet, it does not warn.
+// - PayrollRouter carries setKeeper(address) plus keeper(), the same shape
+//   as AdvancePool and PeriodTotals, for the executeScheduled
+//   payer-or-keeper restriction.
 // - Every system contract keeps renounceOwnership() and owner() from
 //   LoBase. AuditorAccess also has them, and the deploy script must
-//   never call renounceOwnership on it.
+//   never call renounceOwnership on it. Its creation bytecode is recorded
+//   in deployments.json as auditorAccessBytecode so the app can deploy a
+//   per-payer instance without extra env.
 
 export const APPROVAL_VALUE = 'shay-approved';
 export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -42,13 +38,11 @@ export const CONTRACT_SETTERS = {
     setPeriodTotals: 'setPeriodTotals',
     setIncomeProof: 'setIncomeProof',
     setAuditorAccess: 'setAuditorAccess',
-    // Assumed, see header: keeper registration for executeScheduled.
     setKeeper: 'setKeeper',
   },
   advancePool: { setRouter: 'setRouter', setKeeper: 'setKeeper', setCeiling: 'setCeiling' },
   invoiceFactoring: {
     setRouter: 'setRouter',
-    // Assumed, see header: encrypted per-contractor ceiling.
     setCeiling: 'setCeiling',
   },
   periodTotals: {
@@ -78,9 +72,49 @@ export const CONTRACT_GETTERS = {
   keeperCloseAllowed: 'keeperCloseAllowed',
   isIssuer: 'isIssuer',
   ceilingHandle: 'ceilingHandle',
-  // Assumed, see header. Read-back warns instead of failing if absent.
   ceilingSet: 'ceilingSet',
 } as const;
+
+// Functions the compiled artifacts must carry before any transaction,
+// local or testnet. The deploy script checks these against the artifacts
+// in preflight and refuses plainly if one is missing, so a name mismatch
+// fails before the single deploy is spent, never mid-run.
+export const REQUIRED_CONTRACT_FUNCTIONS: Array<{
+  key: string;
+  functionName: string;
+  label: string;
+}> = [
+  { key: 'advancePool', functionName: CONTRACT_SETTERS.advancePool.setCeiling, label: 'AdvancePool encrypted ceiling setter' },
+  { key: 'advancePool', functionName: CONTRACT_GETTERS.ceilingSet, label: 'AdvancePool ceilingSet flag' },
+  { key: 'advancePool', functionName: CONTRACT_GETTERS.ceilingHandle, label: 'AdvancePool ceiling handle getter' },
+  { key: 'invoiceFactoring', functionName: CONTRACT_SETTERS.invoiceFactoring.setCeiling, label: 'InvoiceFactoring encrypted ceiling setter' },
+  { key: 'invoiceFactoring', functionName: CONTRACT_GETTERS.ceilingSet, label: 'InvoiceFactoring ceilingSet flag' },
+  { key: 'invoiceFactoring', functionName: CONTRACT_GETTERS.ceilingHandle, label: 'InvoiceFactoring ceiling handle getter' },
+  { key: 'payrollRouter', functionName: CONTRACT_SETTERS.payrollRouter.setKeeper, label: 'PayrollRouter keeper registration setter' },
+  { key: 'payrollRouter', functionName: CONTRACT_GETTERS.keeper, label: 'PayrollRouter keeper getter' },
+];
+
+export function missingRequiredFunctions(
+  hasFunction: (key: string, functionName: string) => boolean,
+): Array<{ key: string; functionName: string; label: string }> {
+  return REQUIRED_CONTRACT_FUNCTIONS.filter(
+    (entry) => !hasFunction(entry.key, entry.functionName),
+  );
+}
+
+// AuditorAccess creation bytecode recorded in deployments.json, taken from
+// the compiled artifact by the deploy script. Public data, not a secret.
+// The app reads it from deployments.json so auditor setup works after the
+// deploy with no extra env; an env override still wins in the app config.
+export function auditorAccessBytecodeRecord(bytecode: string): { auditorAccessBytecode: string } {
+  if (!/^0x[0-9a-fA-F]+$/.test(bytecode) || bytecode.length <= 2) {
+    throw new Error(
+      'AuditorAccess creation bytecode from the compiled artifact is missing or malformed. ' +
+        'Refusing to record deployments without it, because app auditor setup needs it.',
+    );
+  }
+  return { auditorAccessBytecode: bytecode };
+}
 
 // Solidity types per function name, enough to build a one-function ABI
 // fragment for viem simulate, write and read calls. externalEuint64 is
@@ -202,7 +236,6 @@ export interface DeployState {
   stage: string;
   completedSteps: string[];
   pendingDeploy?: { key: string; address: string; nonce: number; hash?: string } | null;
-  skippedLocalAbi?: string[];
   readback?: { status: string; failures: string[]; warnings: string[] } | null;
   e2e?: { status: string; note: string } | null;
   renounce?: { status: string; renounced: string[]; auditorAccess: string } | null;
@@ -213,7 +246,6 @@ export function emptyDeployState(): DeployState {
     stage: 'deploying',
     completedSteps: [],
     pendingDeploy: null,
-    skippedLocalAbi: [],
     readback: null,
     e2e: { status: 'pending', note: 'End to end run not done yet.' },
     renounce: { status: 'pending-required', renounced: [], auditorAccess: 'never-renounce' },
@@ -226,6 +258,7 @@ export interface ExistingDeployments {
   deployer?: string;
   parameters?: Record<string, string>;
   transactions?: Array<{ label: string; hash: string }>;
+  auditorAccessBytecode?: string;
   [key: string]: unknown;
 }
 
@@ -351,7 +384,7 @@ export interface ReadbackCheck {
   step?: string;
   expected: string;
   actual: string | undefined;
-  kind: 'address' | 'bool' | 'nonzero-handle' | 'optional-bool';
+  kind: 'address' | 'bool' | 'nonzero-handle';
 }
 
 export interface ReadbackResult {
@@ -364,30 +397,25 @@ function sameAddress(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-// Final wiring read-back evaluation. Returns a plain failure list. An
-// optional-bool check that cannot be read is a warning, not a failure,
-// because the recorded setter transaction is the evidence then.
+// Final wiring read-back evaluation. Returns a plain failure list. Every
+// check asserts: an unreadable value is a failure, never a warning,
+// because ceilingSet and the keeper getter exist in the contracts.
 export function evaluateReadback(checks: ReadbackCheck[]): ReadbackResult {
   const failures: string[] = [];
   const warnings: string[] = [];
   const failedSteps: string[] = [];
   for (const check of checks) {
     let ok = false;
-    let unreadable = false;
     if (check.actual === undefined) {
-      unreadable = true;
+      ok = false;
     } else if (check.kind === 'address') {
       ok = sameAddress(check.expected, check.actual);
-    } else if (check.kind === 'bool' || check.kind === 'optional-bool') {
+    } else if (check.kind === 'bool') {
       ok = check.expected === check.actual;
     } else if (check.kind === 'nonzero-handle') {
       ok = check.actual.toLowerCase() !== ZERO_HANDLE && check.actual !== '0x';
     }
     if (ok) continue;
-    if (unreadable && check.kind === 'optional-bool') {
-      warnings.push(`${check.label}: not readable on chain, relying on the recorded setter transaction.`);
-      continue;
-    }
     failures.push(
       `${check.label}: expected ${check.expected}, read back ${check.actual ?? 'unreadable'}.`,
     );

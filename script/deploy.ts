@@ -28,8 +28,11 @@
 // on testnet, so a mid-run failure resumes from the recorded state and
 // skips completed steps. A second full deploy after a completed deploy
 // stage is refused. All setter and getter names live in
-// script/deploy-lib.ts, including the assumed InvoiceFactoring ceiling
-// setter and PayrollRouter keeper setter from the contracts workstream.
+// script/deploy-lib.ts. Preflight checks the compiled artifacts carry
+// every required setter and getter (both ceilings, both ceilingSet
+// flags, the router keeper) before any transaction, local or testnet,
+// and deployments.json records the AuditorAccess creation bytecode so
+// app auditor setup works after the deploy with no extra env.
 //
 // Local dry run:  npm run deploy:local
 // Future testnet deploy stage:
@@ -46,6 +49,7 @@ import {
   SYSTEM_CONTRACT_KEYS,
   assertReceiptSuccess,
   assertRenounceAllowed,
+  auditorAccessBytecodeRecord,
   classifyExisting,
   emptyDeployState,
   encryptUint64WithSdk,
@@ -53,6 +57,7 @@ import {
   functionAbi,
   hasApproval,
   isStepDone,
+  missingRequiredFunctions,
   planRenounce,
   recordStep,
   recordTransaction,
@@ -65,10 +70,10 @@ import {
 const C_USDC_MOCK = '0xbD875FBC6048461f703691793049Da082CeF9e78';
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
-// Contract artifact names per recorded key. Assumed setters from the
-// contracts workstream are checked against these artifacts before any
-// testnet transaction: if the merged contracts do not carry them, the
-// script refuses before deploying instead of failing mid-run.
+// Contract artifact names per recorded key. Required setters and getters
+// are checked against these artifacts in preflight before any
+// transaction: if the compiled contracts do not carry them, the script
+// refuses before deploying instead of failing mid-run.
 const ARTIFACT_NAMES: Record<string, string> = {
   credentialRegistry: 'CredentialRegistry',
   spendPolicy: 'SpendPolicy',
@@ -147,31 +152,23 @@ async function main(): Promise<void> {
     );
   }
 
-  // Assumed ABI preflight, before any transaction. On testnet a missing
-  // assumed setter refuses the run. Locally it is recorded as skipped so
-  // the dry run stays honest about what the current contracts carry.
-  const assumedSetters: Array<{ key: string; functionName: string; label: string }> = [
-    {
-      key: 'invoiceFactoring',
-      functionName: CONTRACT_SETTERS.invoiceFactoring.setCeiling,
-      label: 'InvoiceFactoring encrypted ceiling setter',
-    },
-    {
-      key: 'payrollRouter',
-      functionName: CONTRACT_SETTERS.payrollRouter.setKeeper,
-      label: 'PayrollRouter keeper registration setter',
-    },
-  ];
-  const missingAssumed = assumedSetters.filter(
-    (entry) => !artifactHasFunction(entry.key, entry.functionName),
-  );
-  if (wantsBscTestnet && missingAssumed.length > 0) {
+  // Required ABI preflight, before any transaction and before touching
+  // the network. A missing ceiling setter, ceilingSet flag or router
+  // keeper name refuses the run plainly, local and testnet alike, so a
+  // name mismatch never surfaces mid-deploy.
+  const missingRequired = missingRequiredFunctions(artifactHasFunction);
+  if (missingRequired.length > 0) {
     throw new Error(
-      'Refusing to deploy: the compiled contracts are missing assumed setters from the contracts workstream: ' +
-        missingAssumed.map((entry) => `${entry.label} (${entry.functionName})`).join(', ') +
-        '. Merge the contracts workstream, recompile, then run the deploy stage.',
+      'Refusing to deploy: the compiled contracts are missing required functions: ' +
+        missingRequired
+          .map((entry) => `${entry.label} (${entry.functionName})`)
+          .join(', ') +
+        '. Recompile the merged contracts, then run the deploy stage.',
     );
   }
+  // Fail in preflight, not at first record, if the AuditorAccess
+  // creation bytecode cannot be recorded for app auditor setup.
+  auditorAccessBytecodeRecord(artifactFor('auditorAccess').bytecode);
 
   const connection: any = await network.create();
   const { fhevm, viem } = connection;
@@ -240,14 +237,6 @@ async function main(): Promise<void> {
   console.log(
     `Lo deploy ${isLocal ? 'dry run' : 'BSC TESTNET'} stage ${stage}: chain ${chainId}, deployer ${deployerAddress}`,
   );
-  if (isLocal && missingAssumed.length > 0) {
-    console.log(
-      'Local dry run note: compiled contracts do not yet carry ' +
-        missingAssumed.map((entry) => `${entry.label} (${entry.functionName})`).join(', ') +
-        '. Those steps are recorded as skipped locally and are required on testnet.',
-    );
-  }
-
   function record(step: string): void {
     const output = {
       ...(isBscTestnet ? existing : {}),
@@ -267,6 +256,7 @@ async function main(): Promise<void> {
       loContracts,
       codeHashes,
       transactions,
+      ...auditorAccessBytecodeRecord(artifactFor('auditorAccess').bytecode),
       deployState: state,
       note: isLocal
         ? 'Local dry run only. Nothing deployed to any live network.'
@@ -367,23 +357,9 @@ async function main(): Promise<void> {
     key: string,
     functionName: string,
     args: unknown[],
-    options: { assumed?: boolean } = {},
   ): Promise<void> {
     if (isStepDone(state, label)) {
       console.log(`${label}: already done, skipped`);
-      return;
-    }
-    if (options.assumed && !artifactHasFunction(key, functionName)) {
-      if (!isLocal) {
-        throw new Error(
-          `${label}: ${ARTIFACT_NAMES[key]} does not carry ${functionName}. ` +
-            'Merge the contracts workstream and recompile before deploying.',
-        );
-      }
-      state.skippedLocalAbi = [...(state.skippedLocalAbi ?? []), label];
-      recordStep(state, label);
-      record(`${label} skipped locally, setter not in compiled contracts yet`);
-      console.log(`${label}: skipped locally, ${functionName} not in compiled contracts yet`);
       return;
     }
     const address = loContracts[key];
@@ -459,11 +435,6 @@ async function main(): Promise<void> {
       key === 'advancePool'
         ? CONTRACT_SETTERS.advancePool.setCeiling
         : CONTRACT_SETTERS.invoiceFactoring.setCeiling;
-    if (!artifactHasFunction(key, functionName)) {
-      // Reuse the wire path so the local skip and testnet refusal match.
-      await wire(label, key, functionName, ['0x', '0x'], { assumed: true });
-      return;
-    }
     const enc = await encryptCeiling(loContracts[key], value);
     await wire(label, key, functionName, [enc.externalEuint64, enc.inputProof]);
     console.log(`${label}: ceiling set to ${value} micro units, encrypted on chain.`);
@@ -521,16 +492,7 @@ async function main(): Promise<void> {
     if (effectiveKeeper) {
       await addressCheck('advancePool.keeper', 'advancePool', CONTRACT_GETTERS.keeper, effectiveKeeper, 'wire:pool-keeper');
       await addressCheck('periodTotals.keeper', 'periodTotals', CONTRACT_GETTERS.keeper, effectiveKeeper, 'wire:period-keeper');
-      if (artifactHasFunction('payrollRouter', CONTRACT_GETTERS.keeper)) {
-        await addressCheck('payrollRouter.keeper', 'payrollRouter', CONTRACT_GETTERS.keeper, effectiveKeeper, 'wire:router-keeper');
-      } else {
-        checks.push({
-          label: 'payrollRouter.keeper',
-          expected: effectiveKeeper,
-          actual: undefined,
-          kind: 'optional-bool',
-        });
-      }
+      await addressCheck('payrollRouter.keeper', 'payrollRouter', CONTRACT_GETTERS.keeper, effectiveKeeper, 'wire:router-keeper');
     }
     if (effectiveIssuer) {
       checks.push({
@@ -546,26 +508,21 @@ async function main(): Promise<void> {
       ['invoiceFactoring', 'invoiceFactoring ceiling'],
     ] as const) {
       const step = key === 'advancePool' ? 'wire:pool-ceiling' : 'wire:invoice-ceiling';
-      const locallySkipped = isLocal && (state.skippedLocalAbi ?? []).includes(step);
       checks.push({
         label: `${label} handle set`,
-        step: locallySkipped ? undefined : step,
+        step,
         expected: 'nonzero handle',
-        actual: locallySkipped ? undefined : await readValue(key, CONTRACT_GETTERS.ceilingHandle),
-        kind: locallySkipped ? 'optional-bool' : 'nonzero-handle',
+        actual: await readValue(key, CONTRACT_GETTERS.ceilingHandle),
+        kind: 'nonzero-handle',
       });
-      // Ceiling set flag, checked when the compiled contracts carry it.
-      // When it is absent the recorded setCeiling transaction is the
-      // evidence and the check warns instead of failing.
-      const flagReadable = artifactHasFunction(key, CONTRACT_GETTERS.ceilingSet);
+      // ceilingSet exists on both contracts, so this asserts. An
+      // unreadable or false flag fails the read-back.
       checks.push({
         label: `${label} ceilingSet flag`,
-        step: flagReadable && !locallySkipped ? step : undefined,
+        step,
         expected: 'true',
-        actual: flagReadable && !locallySkipped
-          ? await readValue(key, CONTRACT_GETTERS.ceilingSet)
-          : undefined,
-        kind: flagReadable && !locallySkipped ? 'bool' : 'optional-bool',
+        actual: await readValue(key, CONTRACT_GETTERS.ceilingSet),
+        kind: 'bool',
       });
     }
     const result = evaluateReadback(checks);
@@ -707,7 +664,7 @@ async function main(): Promise<void> {
   if (keeper) {
     await wire('wire:pool-keeper', 'advancePool', CONTRACT_SETTERS.advancePool.setKeeper, [keeper]);
     await wire('wire:period-keeper', 'periodTotals', CONTRACT_SETTERS.periodTotals.setKeeper, [keeper]);
-    await wire('wire:router-keeper', 'payrollRouter', CONTRACT_SETTERS.payrollRouter.setKeeper, [keeper], { assumed: true });
+    await wire('wire:router-keeper', 'payrollRouter', CONTRACT_SETTERS.payrollRouter.setKeeper, [keeper]);
     loContracts.keeper = keeper;
     record('keeper recorded');
   }

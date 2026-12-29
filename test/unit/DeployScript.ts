@@ -12,11 +12,13 @@ import {
   ZERO_ADDRESS,
   assertReceiptSuccess,
   assertRenounceAllowed,
+  auditorAccessBytecodeRecord,
   classifyExisting,
   emptyDeployState,
   encryptUint64WithSdk,
   evaluateReadback,
   functionAbi,
+  missingRequiredFunctions,
   planRenounce,
   recordStep,
   recordTransaction,
@@ -142,20 +144,20 @@ void describe('deploy script logic (audit findings 1, 2 and 4)', function () {
     assert.equal(validateResumeParameters({ keeper: '0xa' }, { keeper: '0xb' }).length, 1);
   });
 
-  void it('read-back check lists plain failures, failed steps and optional warnings', function () {
+  void it('read-back check lists plain failures and failed steps, unreadable ceilingSet fails', function () {
     const result = evaluateReadback([
       { label: 'advancePool.router', step: 'wire:pool-router', expected: ROUTER, actual: ROUTER.toLowerCase(), kind: 'address' },
       { label: 'payrollRouter.advancePool', step: 'wire:router-pool', expected: ROUTER, actual: ZERO_ADDRESS, kind: 'address' },
       { label: 'credentialRegistry.isIssuer(issuer)', step: 'wire:issuer', expected: 'true', actual: 'false', kind: 'bool' },
       { label: 'advancePool ceiling handle set', step: 'wire:pool-ceiling', expected: 'nonzero handle', actual: '0x' + '0'.repeat(64), kind: 'nonzero-handle' },
-      { label: 'invoiceFactoring ceiling ceilingSet flag', expected: 'true', actual: undefined, kind: 'optional-bool' },
+      { label: 'invoiceFactoring ceiling ceilingSet flag', step: 'wire:invoice-ceiling', expected: 'true', actual: undefined, kind: 'bool' },
       { label: 'periodTotals.keeper', step: 'wire:period-keeper', expected: ROUTER, actual: undefined, kind: 'address' },
     ]);
-    assert.equal(result.failures.length, 4);
+    assert.equal(result.failures.length, 5);
     assert.match(result.failures[0], /payrollRouter\.advancePool: expected/);
-    assert.deepEqual(result.failedSteps, ['wire:router-pool', 'wire:issuer', 'wire:pool-ceiling', 'wire:period-keeper']);
-    assert.equal(result.warnings.length, 1);
-    assert.match(result.warnings[0], /not readable/);
+    assert.match(result.failures[3], /ceilingSet flag: expected true, read back unreadable/);
+    assert.deepEqual(result.failedSteps, ['wire:router-pool', 'wire:issuer', 'wire:pool-ceiling', 'wire:invoice-ceiling', 'wire:period-keeper']);
+    assert.deepEqual(result.warnings, []);
     const clean = evaluateReadback([
       { label: 'advancePool.router', expected: ROUTER, actual: ROUTER, kind: 'address' },
     ]);
@@ -196,13 +198,38 @@ void describe('deploy script logic (audit findings 1, 2 and 4)', function () {
     assert.equal(order[order.length - 1], 'renounce-system-contracts');
   });
 
-  void it('central setter registry carries the assumed ceiling and keeper setters', function () {
+  void it('central registry carries the ceiling, ceilingSet and keeper names', function () {
     assert.equal(CONTRACT_SETTERS.advancePool.setCeiling, 'setCeiling');
     assert.equal(CONTRACT_SETTERS.invoiceFactoring.setCeiling, 'setCeiling');
     assert.equal(CONTRACT_SETTERS.payrollRouter.setKeeper, 'setKeeper');
     const ceilingAbi: any = functionAbi('setCeiling');
     assert.deepEqual(ceilingAbi[0].inputs.map((input: any) => input.type), ['bytes32', 'bytes']);
+    const ceilingSetAbi: any = functionAbi('ceilingSet');
+    assert.deepEqual(ceilingSetAbi[0].outputs.map((output: any) => output.type), ['bool']);
     assert.throws(() => functionAbi('setSomethingElse'), /No ABI fragment/);
+  });
+
+  void it('preflight requires both ceilings, both ceilingSet flags and the router keeper', function () {
+    assert.deepEqual(missingRequiredFunctions(() => true), []);
+    const missing = missingRequiredFunctions(
+      (key, functionName) => !(key === 'invoiceFactoring' && functionName === 'ceilingSet'),
+    );
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0].label, 'InvoiceFactoring ceilingSet flag');
+    const all = missingRequiredFunctions(() => false).map((entry) => `${entry.key}.${entry.functionName}`);
+    assert.ok(all.includes('advancePool.ceilingSet'));
+    assert.ok(all.includes('invoiceFactoring.setCeiling'));
+    assert.ok(all.includes('payrollRouter.setKeeper'));
+    assert.ok(all.includes('payrollRouter.keeper'));
+  });
+
+  void it('records AuditorAccess creation bytecode for app auditor setup', function () {
+    assert.deepEqual(auditorAccessBytecodeRecord('0x60006000'), {
+      auditorAccessBytecode: '0x60006000',
+    });
+    assert.throws(() => auditorAccessBytecodeRecord(''), /creation bytecode/);
+    assert.throws(() => auditorAccessBytecodeRecord('0x'), /creation bytecode/);
+    assert.throws(() => auditorAccessBytecodeRecord('not-hex'), /creation bytecode/);
   });
 });
 
