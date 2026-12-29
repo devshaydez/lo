@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 223 source, 269 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 231 source, 277 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.
@@ -106,13 +106,17 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | LO_KEEPER_KILL_FILE | keeper | Kill switch file path, checked every pass |
 | LO_KEEPER_POLL_SECONDS | keeper | Poll interval, 5 to 86400 |
 | LO_KEEPER_MAX_RETRIES | keeper | Retry count, 0 to 10 |
-| LO_KEEPER_SCHEDULE_IDS | keeper | Schedule ids to execute |
-| LO_KEEPER_OPERATOR_EXPIRY | keeper | Per schedule operator expiry, scheduleId:unixExpiry |
-| LO_KEEPER_PERIOD_PAYERS | keeper | Payers whose periods the keeper finalizes |
-| LO_KEEPER_EPOCH_IDS | keeper | Epoch ids to finalize, in close order |
-| LO_KEEPER_CLOSE_PERIODS | keeper | One-shot period close due flag |
-| LO_KEEPER_CLOSE_EPOCH | keeper | One-shot epoch close due flag |
-| LO_KEEPER_STATE_FILE | keeper | Idempotency state file path |
+| LO_KEEPER_SCHEDULE_IDS | keeper | Schedule ids to execute; empty serves every schedule the router created |
+| LO_KEEPER_OPERATOR_EXPIRY | keeper | Optional per schedule operator expiry, scheduleId:unixExpiry, adds a 30 second margin; without it the token isOperator check is the authority |
+| LO_KEEPER_PERIOD_PAYERS | keeper | Extra payers whose periods the keeper serves; opted in payers are discovered from chain events |
+| LO_KEEPER_EPOCH_IDS | keeper | Epoch ids to finalize; empty serves every unfinalized epoch in close order |
+| LO_KEEPER_CLOSE_PERIODS | keeper | Period close on: closes opted in payers periods at cadence age, decided from on-chain openedAt |
+| LO_KEEPER_CLOSE_EPOCH | keeper | Epoch close on: closes at cadence age, decided from on-chain openedAt |
+| LO_KEEPER_STATE_FILE | keeper | Idempotency state file path, used when DATABASE_URL is unset |
+| LO_KEEPER_EPOCH_SECONDS | keeper | Minimum epoch age before close, default 86400, minimum 60 |
+| LO_KEEPER_PERIOD_SECONDS | keeper | Minimum period age before close, default 86400, minimum 60 |
+| LO_KEEPER_FROM_BLOCK | keeper | First block scanned for keeper close opt-in events, set to the deploy block |
+| DATABASE_URL | app and keeper | Postgres connection; keeper job state lives there and an advisory lock enforces one keeper instance |
 | LO_PAYROLL_ROUTER | keeper | Router address |
 | LO_PERIOD_TOTALS | keeper | Period totals address |
 | LO_ADVANCE_POOL | keeper | Advance pool address |

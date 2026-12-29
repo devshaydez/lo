@@ -1,12 +1,12 @@
 {
   "label": "Local FHE mock estimates only. Chain 31337, mock confidential token. Not BSC testnet measurements.",
-  "measuredAt": "2026-12-29T05:50:41.048Z",
+  "measuredAt": "2026-12-29T10:49:17.163Z",
   "maxBatch": 2,
   "maxBatchNote": "Batch of 2 is the measured safe maximum after audit fixes. Batch of 3 estimates above the mock transaction gas cap.",
   "entries": [
     {
       "function": "SpendPolicy.setPolicy",
-      "gasUsed": 1717995,
+      "gasUsed": 1717935,
       "globalHCU": 128,
       "maxHCUDepth": 32
     },
@@ -24,61 +24,61 @@
     },
     {
       "function": "PayrollRouter.pay",
-      "gasUsed": 5351642,
+      "gasUsed": 5373920,
       "globalHCU": 5907514,
       "maxHCUDepth": 2156000
     },
     {
       "function": "PayrollRouter.payBatch(1)",
-      "gasUsed": 5934176,
+      "gasUsed": 5936379,
       "globalHCU": 6640386,
       "maxHCUDepth": 2712032
     },
     {
       "function": "PayrollRouter.payBatch(2)",
-      "gasUsed": 9812531,
+      "gasUsed": 9814744,
       "globalHCU": 11516676,
       "maxHCUDepth": 3648032
     },
     {
       "function": "AdvancePool.deposit",
-      "gasUsed": 2046763,
+      "gasUsed": 2046761,
       "globalHCU": 2004160,
       "maxHCUDepth": 573000
     },
     {
       "function": "AdvancePool.requestAdvance",
-      "gasUsed": 4313298,
+      "gasUsed": 4313320,
       "globalHCU": 8427224,
       "maxHCUDepth": 3559000
     },
     {
       "function": "PayrollRouter.pay (waterfall repayment)",
-      "gasUsed": 5512337,
+      "gasUsed": 5514492,
       "globalHCU": 5907290,
       "maxHCUDepth": 2156000
     },
     {
       "function": "AdvancePool.withdraw",
-      "gasUsed": 2325009,
+      "gasUsed": 2324997,
       "globalHCU": 2373192,
       "maxHCUDepth": 650000
     },
     {
       "function": "PayrollRouter.schedule",
-      "gasUsed": 553995,
+      "gasUsed": 553971,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "PayrollRouter.executeScheduled",
-      "gasUsed": 5239136,
+      "gasUsed": 5241315,
       "globalHCU": 5907290,
       "maxHCUDepth": 2156000
     },
     {
       "function": "InvoiceFactoring.issueInvoice",
-      "gasUsed": 712234,
+      "gasUsed": 712222,
       "globalHCU": 32,
       "maxHCUDepth": 32
     },
@@ -96,7 +96,7 @@
     },
     {
       "function": "PayrollRouter.payInvoice",
-      "gasUsed": 4935952,
+      "gasUsed": 4938097,
       "globalHCU": 5321194,
       "maxHCUDepth": 1936000
     },
@@ -108,19 +108,19 @@
     },
     {
       "function": "SealedBidJobs.submitBid",
-      "gasUsed": 506113,
+      "gasUsed": 506101,
+      "globalHCU": 0,
+      "maxHCUDepth": 0
+    },
+    {
+      "function": "SealedBidJobs.submitBid",
+      "gasUsed": 489025,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "SealedBidJobs.submitBid",
       "gasUsed": 489001,
-      "globalHCU": 0,
-      "maxHCUDepth": 0
-    },
-    {
-      "function": "SealedBidJobs.submitBid",
-      "gasUsed": 489013,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
@@ -156,37 +156,37 @@
     },
     {
       "function": "IncomeProof.prove",
-      "gasUsed": 686285,
+      "gasUsed": 686309,
       "globalHCU": 152000,
       "maxHCUDepth": 152000
     },
     {
       "function": "PeriodTotals.closePeriod",
-      "gasUsed": 144681,
+      "gasUsed": 149876,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "PeriodTotals.finalizePeriod",
-      "gasUsed": 260945,
+      "gasUsed": 260955,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AdvancePool.closeEpoch",
-      "gasUsed": 319026,
+      "gasUsed": 341390,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AdvancePool.finalizeEpoch",
-      "gasUsed": 362223,
+      "gasUsed": 362257,
       "globalHCU": 0,
       "maxHCUDepth": 0
     },
     {
       "function": "AdvancePool.claimFees",
-      "gasUsed": 2104360,
+      "gasUsed": 2104382,
       "globalHCU": 4324160,
       "maxHCUDepth": 2915000
     }

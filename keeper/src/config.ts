@@ -25,7 +25,13 @@ export type KeeperConfig = {
   periodPayers: string[];
   epochIds: bigint[];
   closeEpochDue: boolean;
+  // Minimum seconds between epoch closes when closeEpochDue is on.
+  epochSeconds: number;
   closePeriodsDue: boolean;
+  // Minimum period age in seconds before the keeper closes it.
+  periodSeconds: number;
+  // First block scanned for keeperCloseAllowed opt-in events.
+  fromBlock: bigint;
   stateFile: string | null;
 };
 
@@ -51,6 +57,18 @@ export function parseConfig(env: Record<string, string | undefined>): KeeperConf
   const pollSeconds = Number(env.LO_KEEPER_POLL_SECONDS ?? "60");
   if (!Number.isFinite(pollSeconds) || pollSeconds < 5 || pollSeconds > 86400) {
     throw new Error("LO_KEEPER_POLL_SECONDS must be between 5 and 86400.");
+  }
+  const epochSeconds = Number(env.LO_KEEPER_EPOCH_SECONDS ?? "86400");
+  if (!Number.isFinite(epochSeconds) || epochSeconds < 60) {
+    throw new Error("LO_KEEPER_EPOCH_SECONDS must be at least 60.");
+  }
+  const periodSeconds = Number(env.LO_KEEPER_PERIOD_SECONDS ?? "86400");
+  if (!Number.isFinite(periodSeconds) || periodSeconds < 60) {
+    throw new Error("LO_KEEPER_PERIOD_SECONDS must be at least 60.");
+  }
+  const fromBlockRaw = env.LO_KEEPER_FROM_BLOCK ?? "0";
+  if (!/^\d+$/.test(fromBlockRaw)) {
+    throw new Error("LO_KEEPER_FROM_BLOCK must be a non-negative integer.");
   }
   const maxRetries = Number(env.LO_KEEPER_MAX_RETRIES ?? "3");
   if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
@@ -92,7 +110,10 @@ export function parseConfig(env: Record<string, string | undefined>): KeeperConf
     periodPayers: list(env.LO_KEEPER_PERIOD_PAYERS),
     epochIds: parseIds(env.LO_KEEPER_EPOCH_IDS, "LO_KEEPER_EPOCH_IDS"),
     closeEpochDue: env.LO_KEEPER_CLOSE_EPOCH === "1",
+    epochSeconds,
     closePeriodsDue: env.LO_KEEPER_CLOSE_PERIODS === "1",
+    periodSeconds,
+    fromBlock: BigInt(fromBlockRaw),
     stateFile: env.LO_KEEPER_STATE_FILE ?? null,
   };
 }

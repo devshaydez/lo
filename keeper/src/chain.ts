@@ -16,6 +16,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { KeeperConfig } from "./config.js";
 import type { ChainClient, PublicDecryption, ScheduleInfo } from "./keeper.js";
 import { preferIpv4FirstDns } from "./node-runtime.js";
+import { log } from "./logger.js";
 
 // Relayer calls from Node need IPv4-first DNS on this host class:
 // the IPv6 route closed the socket mid request. See AUDIT finding 48.
@@ -24,6 +25,7 @@ preferIpv4FirstDns();
 const routerAbi = parseAbi([
   "function scheduleInfo(uint256 scheduleId) view returns (address payer, address contractor, uint64 interval, uint64 nextDue, uint32 executionsLeft, bool cancelled, bool exists)",
   "function executeScheduled(uint256 scheduleId) returns (uint256 paymentId)",
+  "function nextScheduleId() view returns (uint256)",
 ]);
 const tokenAbi = parseAbi([
   "function isOperator(address holder, address spender) view returns (bool)",
@@ -33,6 +35,9 @@ const periodAbi = parseAbi([
   "function periodInfo(address payer, uint256 periodId) view returns (bool closed, bool finalized, uint64 publicTotal)",
   "function totalHandle(address payer, uint256 periodId) view returns (bytes32)",
   "function closePeriod(address payer) returns (uint256 periodId)",
+  "function periodOpenedAt(address payer, uint256 periodId) view returns (uint64)",
+  "function keeperCloseAllowed(address payer) view returns (bool)",
+  "event KeeperCloseAllowedSet(address indexed payer, bool allowed)",
   "function finalizePeriod(address payer, uint256 periodId, bytes abiEncodedCleartexts, bytes decryptionProof)",
 ]);
 const poolAbi = parseAbi([
@@ -40,6 +45,7 @@ const poolAbi = parseAbi([
   "function epochInfo(uint256 epochId) view returns (bool closed, bool finalized, bool lentWithinDeposits, uint64 outstanding, uint64 deposited, uint64 liquidity, uint64 accruedFees)",
   "function epochHandles(uint256 epochId) view returns (bytes32 outstanding, bytes32 deposited, bytes32 liquidity, bytes32 accruedFees)",
   "function closeEpoch() returns (uint256 epochId)",
+  "function epochOpenedAt(uint256 epochId) view returns (uint64)",
   "function finalizeEpoch(uint256 epochId, bytes abiEncodedCleartexts, bytes decryptionProof)",
 ]);
 
@@ -149,6 +155,44 @@ export class ViemChainClient implements ChainClient {
       args: [payer as `0x${string}`, periodId],
     }) as Promise<string>;
   }
+  async periodOpenedAt(payer: string, periodId: bigint): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      abi: periodAbi,
+      functionName: "periodOpenedAt",
+      args: [payer as `0x${string}`, periodId],
+    }) as Promise<bigint>;
+  }
+  async keeperCloseAllowed(payer: string): Promise<boolean> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      abi: periodAbi,
+      functionName: "keeperCloseAllowed",
+      args: [payer as `0x${string}`],
+    }) as Promise<boolean>;
+  }
+  // Latest opt-in setting per payer from KeeperCloseAllowedSet events,
+  // scanned from LO_KEEPER_FROM_BLOCK (the deploy block in production,
+  // so the scan stays short). Returns payers currently opted in.
+  async discoverPeriodPayers(): Promise<string[]> {
+    if (!this.config.contracts.periodTotals) return [];
+    const logs = await this.publicClient.getLogs({
+      address: need(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS"),
+      event: {
+        type: "event",
+        name: "KeeperCloseAllowedSet",
+        inputs: [
+          { name: "payer", type: "address", indexed: true },
+          { name: "allowed", type: "bool", indexed: false },
+        ],
+      },
+      fromBlock: this.config.fromBlock,
+      toBlock: "latest",
+    } as never) as unknown as Array<{ args: { payer: string; allowed: boolean } }>;
+    const latest = new Map<string, boolean>();
+    for (const entry of logs) latest.set(entry.args.payer, entry.args.allowed);
+    return [...latest.entries()].filter(([, allowed]) => allowed).map(([payer]) => payer);
+  }
   closePeriod(payer: string): Promise<string> {
     return this.write(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS", periodAbi as never, "closePeriod", [payer]);
   }
@@ -156,6 +200,14 @@ export class ViemChainClient implements ChainClient {
     return this.write(this.config.contracts.periodTotals, "LO_PERIOD_TOTALS", periodAbi as never, "finalizePeriod", [
       payer, periodId, d.abiEncodedCleartexts, d.decryptionProof,
     ]);
+  }
+  async scheduleCount(): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.payrollRouter, "LO_PAYROLL_ROUTER"),
+      abi: routerAbi,
+      functionName: "nextScheduleId",
+      args: [],
+    }) as Promise<bigint>;
   }
   async currentEpoch(): Promise<bigint> {
     return this.publicClient.readContract({
@@ -186,6 +238,14 @@ export class ViemChainClient implements ChainClient {
     });
     return [result[0], result[1], result[2], result[3]];
   }
+  async epochOpenedAt(epochId: bigint): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: need(this.config.contracts.advancePool, "LO_ADVANCE_POOL"),
+      abi: poolAbi,
+      functionName: "epochOpenedAt",
+      args: [epochId],
+    }) as Promise<bigint>;
+  }
   closeEpoch(): Promise<string> {
     return this.write(this.config.contracts.advancePool, "LO_ADVANCE_POOL", poolAbi as never, "closeEpoch", []);
   }
@@ -194,7 +254,7 @@ export class ViemChainClient implements ChainClient {
       epochId, d.abiEncodedCleartexts, d.decryptionProof,
     ]);
   }
-  async publicDecrypt(handles: string[]): Promise<PublicDecryption | null> {
+  async publicDecrypt(handles: string[], job: string): Promise<PublicDecryption | null> {
     if (this.config.chainId !== 97) return null;
     try {
       const [
@@ -229,7 +289,13 @@ export class ViemChainClient implements ChainClient {
         abiEncodedCleartexts: args.abiEncodedCleartexts,
         decryptionProof: args.decryptionProof,
       };
-    } catch {
+    } catch (error) {
+      // Say why, so a permanently stuck finalize is visible. The message
+      // can carry handles, never amounts.
+      log("warn", "keeper.decrypt.unavailable", {
+        job,
+        reason: error instanceof Error ? error.name + ": " + error.message.slice(0, 160) : "unknown",
+      });
       // Not ready yet, or relayer unavailable. Caller waits and retries on
       // the next pass. The error detail may carry handles only, still not
       // logged with amounts.

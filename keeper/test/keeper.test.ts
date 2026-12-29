@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseConfig, assertChainAllowed } from "../src/config.js";
 import { Keeper, type ChainClient, type ScheduleInfo } from "../src/keeper.js";
-import { MemoryStore } from "../src/store.js";
+import { MemoryStore, PostgresStore } from "../src/store.js";
 import { sanitize } from "../src/logger.js";
 
 const PAYER = "0x2222222222222222222222222222222222222222";
@@ -21,15 +21,20 @@ function mockChain(overrides: Partial<ChainClient> = {}): ChainClient & { calls:
   const base: ChainClient = {
     chainId: async () => 31337,
     nowSeconds: async () => 1500,
+    scheduleCount: async () => 0n,
     scheduleInfo: async () => schedule,
     isOperator: async () => true,
     executeScheduled: async (id) => { calls.push(`execute:${id}`); return "0xabc"; },
     currentPeriodOf: async () => 1n,
+    periodOpenedAt: async () => 0n,
+    keeperCloseAllowed: async () => true,
+    discoverPeriodPayers: async () => [],
     periodInfo: async () => ({ closed: true, finalized: false }),
     periodTotalHandle: async () => "0xhandle",
     closePeriod: async () => { calls.push("closePeriod"); return "0xdef"; },
     finalizePeriod: async () => { calls.push("finalizePeriod"); return "0x123"; },
     currentEpoch: async () => 1n,
+    epochOpenedAt: async () => 0n,
     epochInfo: async () => ({ closed: true, finalized: false }),
     epochHandles: async () => ["0xh1", "0xh2", "0xh3", "0xh4"],
     closeEpoch: async () => { calls.push("closeEpoch"); return "0x456"; },
@@ -85,7 +90,7 @@ describe("schedule execution", () => {
       expect(chain.calls).toEqual([]);
     }
   });
-  it("waits when not due and skips without configured expiry", async () => {
+  it("waits when not due and relies on isOperator without a configured expiry", async () => {
     const early = mockChain({ nowSeconds: async () => 500 });
     const keeper = new Keeper({ config: config(), chain: early, store: new MemoryStore(), sleep: noSleep });
     expect((await keeper.runSchedules())[0].status).toBe("waiting");
@@ -95,8 +100,16 @@ describe("schedule execution", () => {
       config: config({ LO_KEEPER_OPERATOR_EXPIRY: "" }),
       chain, store: new MemoryStore(), sleep: noSleep,
     });
-    expect((await noExpiry.runSchedules())[0].reason).toContain("expiry not configured");
-    expect(chain.calls).toEqual([]);
+    expect((await noExpiry.runSchedules())[0].status).toBe("done");
+    expect(chain.calls).toEqual(["execute:7"]);
+
+    const notOperator = mockChain({ isOperator: async () => false });
+    const lapsed = new Keeper({
+      config: config({ LO_KEEPER_OPERATOR_EXPIRY: "" }),
+      chain: notOperator, store: new MemoryStore(), sleep: noSleep,
+    });
+    expect((await lapsed.runSchedules())[0].reason).toContain("not an operator");
+    expect(notOperator.calls).toEqual([]);
   });
   it("skips when router is not operator", async () => {
     const chain = mockChain({ isOperator: async () => false });
@@ -278,15 +291,36 @@ describe("audit fixes", () => {
     expect((await keeper.runSchedules())[0].status).toBe("done");
     expect(chain.calls).toEqual(["execute:7"]);
   });
-  it("period close due flag closes once, not every pass", async () => {
-    const chain = mockChain({ currentPeriodOf: async () => 0n });
+  it("period close is decided by on-chain age and opt-in, once per period", async () => {
+    let current = 0n;
+    let openedAt = 100n;
+    const chain = mockChain({
+      nowSeconds: async () => 100_000,
+      currentPeriodOf: async () => current,
+      periodOpenedAt: async () => openedAt,
+      closePeriod: async () => {
+        chain.calls.push("closePeriod");
+        current += 1n;
+        openedAt = 100_000n;
+        return "0xdef";
+      },
+    });
     const keeper = new Keeper({
       config: config({ LO_KEEPER_PERIOD_PAYERS: PAYER, LO_KEEPER_CLOSE_PERIODS: "1" }),
       chain, store: new MemoryStore(), sleep: noSleep,
     });
     expect((await keeper.runPeriods())[0].status).toBe("done");
-    expect((await keeper.runPeriods())[0].status).toBe("skipped");
-    expect(chain.calls).toEqual(["closePeriod"]);
+    // Fresh period opened at the close: age below cadence, and a wiped
+    // store changes nothing because the decision reads chain state.
+    const wiped = new Keeper({
+      config: config({ LO_KEEPER_PERIOD_PAYERS: PAYER, LO_KEEPER_CLOSE_PERIODS: "1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const wipedOutcomes = await wiped.runPeriods();
+    expect(wipedOutcomes.find((o) => o.key.startsWith("period-close:"))?.reason).toContain(
+      "age below cadence",
+    );
+    expect(chain.calls).toEqual(["closePeriod", "finalizePeriod"]);
   });
   it("config validation refuses bad poll, retries and addresses", () => {
     expect(() => config({ LO_KEEPER_POLL_SECONDS: "0" })).toThrow("POLL");
@@ -329,5 +363,129 @@ describe("preferIpv4FirstDns (AUDIT finding 48)", () => {
         },
       }),
     ).toBe(false);
+  });
+});
+
+describe("keeper discovery and durable cadence", () => {
+  it("serves every schedule the router has when no ids are configured", async () => {
+    const chain = mockChain({ scheduleCount: async () => 3n });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_SCHEDULE_IDS: "", LO_KEEPER_OPERATOR_EXPIRY: "" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const outcomes = await keeper.runSchedules();
+    expect(outcomes.map((o) => o.status)).toEqual(["done", "done", "done"]);
+    expect(chain.calls).toEqual(["execute:0", "execute:1", "execute:2"]);
+  });
+  it("closes each epoch once, in order, and respects the cadence", async () => {
+    let current = 0n;
+    let now = 100_000;
+    let openedAt = 0n;
+    const finalized = new Set<bigint>();
+    const chain = mockChain({
+      nowSeconds: async () => now,
+      currentEpoch: async () => current,
+      epochOpenedAt: async () => openedAt,
+      epochInfo: async (id) => ({ closed: id < current, finalized: finalized.has(id) }),
+      closeEpoch: async () => { chain.calls.push("closeEpoch"); current += 1n; openedAt = BigInt(now); return "0x456"; },
+      finalizeEpoch: async (id) => { chain.calls.push(`finalize:${id}`); finalized.add(id); return "0x789"; },
+    });
+    const store = new MemoryStore();
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_CLOSE_EPOCH: "1", LO_KEEPER_EPOCH_SECONDS: "3600" }),
+      chain, store, sleep: noSleep,
+    });
+    await keeper.runEpochs();
+    expect(chain.calls).toEqual(["closeEpoch", "finalize:0"]);
+    // Next pass: previous epoch is finalized but the cadence has not passed.
+    const second = await keeper.runEpochs();
+    expect(second[0].reason).toContain("cadence");
+    expect(chain.calls).toEqual(["closeEpoch", "finalize:0"]);
+    // A wiped store still respects the cadence: it reads openedAt.
+    const wiped = new Keeper({
+      config: config({ LO_KEEPER_CLOSE_EPOCH: "1", LO_KEEPER_EPOCH_SECONDS: "3600" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    expect((await wiped.runEpochs())[0].reason).toContain("cadence");
+    // After the cadence passes on chain, epoch 1 closes and finalizes.
+    now += 3601;
+    await keeper.runEpochs();
+    expect(chain.calls).toEqual(["closeEpoch", "finalize:0", "closeEpoch", "finalize:1"]);
+  });
+  it("does not close a new epoch while the previous one is unfinalized", async () => {
+    const chain = mockChain({
+      currentEpoch: async () => 1n,
+      epochInfo: async () => ({ closed: true, finalized: false }),
+      publicDecrypt: async () => null,
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_CLOSE_EPOCH: "1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    const outcomes = await keeper.runEpochs();
+    expect(outcomes[0].reason).toContain("not finalized yet");
+    expect(chain.calls).not.toContain("closeEpoch");
+  });
+});
+
+describe("keeper payer discovery, opt-in and durable store", () => {
+  it("serves payers discovered from opt-in events with no configured payers", async () => {
+    const chain = mockChain({
+      currentPeriodOf: async () => 1n,
+      discoverPeriodPayers: async () => [PAYER],
+    });
+    const keeper = new Keeper({ config: config(), chain, store: new MemoryStore(), sleep: noSleep });
+    const outcomes = await keeper.runPeriods();
+    expect(outcomes.map((o) => o.key)).toContain(`period-finalize:${PAYER}:0`);
+    expect(chain.calls).toEqual(["finalizePeriod"]);
+  });
+  it("never closes for a payer who has not opted in, however old the period", async () => {
+    const chain = mockChain({
+      nowSeconds: async () => 100_000,
+      currentPeriodOf: async () => 0n,
+      periodOpenedAt: async () => 100n,
+      keeperCloseAllowed: async () => false,
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_PERIOD_PAYERS: PAYER, LO_KEEPER_CLOSE_PERIODS: "1" }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    expect((await keeper.runPeriods())[0].reason).toContain("not opted in");
+    expect(chain.calls).toEqual([]);
+  });
+  it("passes the job key to publicDecrypt so failures name the job", async () => {
+    const jobs: string[] = [];
+    const chain = mockChain({
+      publicDecrypt: async (_handles: string[], job: string) => {
+        jobs.push(job);
+        return null;
+      },
+    });
+    const keeper = new Keeper({
+      config: config({ LO_KEEPER_PERIOD_PAYERS: PAYER }),
+      chain, store: new MemoryStore(), sleep: noSleep,
+    });
+    await keeper.runPeriods();
+    expect(jobs).toEqual([`period-finalize:${PAYER}:0`]);
+  });
+  it("PostgresStore round-trips a record through the query function", async () => {
+    const rows = new Map<string, Record<string, unknown>>();
+    const store = new PostgresStore(async (text, params) => {
+      if (text.startsWith("select")) {
+        const row = rows.get(String(params?.[0]));
+        return { rows: row ? [row] : [] };
+      }
+      const [key, status, txHash, updatedAt] = params as unknown[];
+      rows.set(String(key), { key, status, tx_hash: txHash, updated_at: updatedAt });
+      return { rows: [] };
+    });
+    expect(await store.get("epoch-close:0")).toBeNull();
+    await store.put({ key: "epoch-close:0", status: "done", txHash: "0xabc", updatedAt: 123 });
+    expect(await store.get("epoch-close:0")).toEqual({
+      key: "epoch-close:0",
+      status: "done",
+      txHash: "0xabc",
+      updatedAt: 123,
+    });
   });
 });

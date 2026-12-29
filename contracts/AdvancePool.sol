@@ -116,6 +116,10 @@ contract AdvancePool is LoBase {
         bool closed;
         bool finalized;
         bool lentWithinDeposits;
+        // When this epoch opened: the previous close for epochs after 0.
+        // Epoch 0 reads 0, opened at deployment. The keeper reads it to
+        // decide a close from chain state, not its own state file.
+        uint64 openedAt;
     }
 
     mapping(uint256 => Epoch) private _epochs;
@@ -390,6 +394,7 @@ contract AdvancePool is LoBase {
         epoch.liquidityHandle = _liquidity;
         epoch.accruedFeesHandle = _accruedFees;
         epoch.closed = true;
+        _epochs[epochId + 1].openedAt = uint64(block.timestamp);
         FHE.makePubliclyDecryptable(epoch.outstandingHandle);
         FHE.makePubliclyDecryptable(epoch.depositedHandle);
         FHE.makePubliclyDecryptable(epoch.liquidityHandle);
@@ -469,6 +474,10 @@ contract AdvancePool is LoBase {
             epoch.liquidity,
             epoch.accruedFees
         );
+    }
+
+    function epochOpenedAt(uint256 epochId) external view returns (uint64) {
+        return _epochs[epochId].openedAt;
     }
 
     function epochHandles(uint256 epochId)

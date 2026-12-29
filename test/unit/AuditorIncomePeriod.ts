@@ -214,6 +214,27 @@ void describe('C10 PeriodTotals', async function () {
     assert.equal(await dec64(ctx, ctx.periodTotals, handle, ctx.payer), 100_000n);
   });
 
+
+  void it('openedAt is on chain for keeper close decisions', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    const payer = ctx.payer.account.address;
+    // Nothing recorded yet: period 0 has no open time.
+    assert.equal(await ctx.periodTotals.read.periodOpenedAt([payer, 0n]), 0n);
+    const before = await now(ctx);
+    await pay(ctx, ctx.payer, ctx.contractor, 100_000n);
+    const opened = await ctx.periodTotals.read.periodOpenedAt([payer, 0n]);
+    assert.ok(opened >= before && opened <= (await now(ctx)));
+    await ctx.periodTotals.write.closePeriod([payer], { account: ctx.keeper.account });
+    const nextOpened = await ctx.periodTotals.read.periodOpenedAt([payer, 1n]);
+    assert.ok(nextOpened >= opened);
+    // Epoch 0 opened at deployment and reads 0; closing it stamps
+    // epoch 1 with the close time.
+    assert.equal(await ctx.pool.read.epochOpenedAt([0n]), 0n);
+    await ctx.pool.write.closeEpoch({ account: ctx.keeper.account });
+    assert.ok((await ctx.pool.read.epochOpenedAt([1n])) >= before);
+  });
+
   void it('only payer or keeper can close a period', async function () {
     const ctx = await deployLo(connection);
     await setupPaying(ctx);

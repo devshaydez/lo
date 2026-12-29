@@ -18,6 +18,11 @@ contract PeriodTotals is LoBase {
         uint64 publicTotal;
         bool closed;
         bool finalized;
+        // When this period opened: first recorded payment for period 0,
+        // the previous close for later periods. 0 means nothing recorded
+        // yet. The keeper reads it to decide a close from chain state,
+        // not from its own possibly wiped state file.
+        uint64 openedAt;
     }
 
     address public router;
@@ -74,6 +79,7 @@ contract PeriodTotals is LoBase {
     function record(address payer, euint64 actual) external onlyRouter {
         uint256 periodId = currentPeriodOf[payer];
         Period storage period = _periods[payer][periodId];
+        if (period.openedAt == 0) period.openedAt = uint64(block.timestamp);
         period.total = _clampAdd(_ensure64(period.total), actual);
         _grant64(period.total, payer, auditorAccessOf[payer]);
     }
@@ -92,6 +98,7 @@ contract PeriodTotals is LoBase {
         _grant64(period.total, payer, auditorAccessOf[payer]);
         period.closed = true;
         currentPeriodOf[payer] = periodId + 1;
+        _periods[payer][periodId + 1].openedAt = uint64(block.timestamp);
         FHE.makePubliclyDecryptable(period.total);
         emit PeriodClosed(payer, periodId);
     }
@@ -122,6 +129,10 @@ contract PeriodTotals is LoBase {
     {
         Period storage period = _periods[payer][periodId];
         return (period.closed, period.finalized, period.publicTotal);
+    }
+
+    function periodOpenedAt(address payer, uint256 periodId) external view returns (uint64) {
+        return _periods[payer][periodId].openedAt;
     }
 
     function totalHandle(address payer, uint256 periodId) external view returns (euint64) {

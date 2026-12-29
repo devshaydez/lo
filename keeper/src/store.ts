@@ -50,3 +50,41 @@ export class FileStore implements IdempotencyStore {
     renameSync(tmp, this.path);
   }
 }
+
+export type QueryFn = (
+  text: string,
+  params?: unknown[],
+) => Promise<{ rows: Array<Record<string, unknown>> }>;
+
+// Durable store in Postgres, so a redeploy or restart on a host with an
+// ephemeral disk keeps every claim and the epoch cadence. Schema in
+// keeper/db/001_keeper_state.sql. Run one keeper instance only; index.ts
+// holds an advisory lock to enforce that.
+export class PostgresStore implements IdempotencyStore {
+  constructor(private query: QueryFn) {}
+  async get(key: string): Promise<JobRecord | null> {
+    const { rows } = await this.query(
+      "select key, status, tx_hash, updated_at from lo_keeper_jobs where key = $1",
+      [key],
+    );
+    if (!rows.length) return null;
+    const row = rows[0];
+    return {
+      key: String(row.key),
+      status: row.status as JobRecord["status"],
+      txHash: row.tx_hash ? String(row.tx_hash) : null,
+      updatedAt: Number(row.updated_at),
+    };
+  }
+  async put(record: JobRecord): Promise<void> {
+    await this.query(
+      `insert into lo_keeper_jobs (key, status, tx_hash, updated_at)
+       values ($1, $2, $3, $4)
+       on conflict (key) do update set
+         status = excluded.status,
+         tx_hash = excluded.tx_hash,
+         updated_at = excluded.updated_at`,
+      [record.key, record.status, record.txHash, record.updatedAt],
+    );
+  }
+}

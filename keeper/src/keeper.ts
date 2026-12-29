@@ -24,22 +24,36 @@ export type PublicDecryption = {
 export interface ChainClient {
   chainId(): Promise<number>;
   nowSeconds(): Promise<number>;
+  // PayrollRouter.nextScheduleId: schedules are ids 0 up to this count.
+  scheduleCount(): Promise<bigint>;
   scheduleInfo(scheduleId: bigint): Promise<ScheduleInfo>;
   isOperator(holder: string, spender: string): Promise<boolean>;
   executeScheduled(scheduleId: bigint): Promise<string>;
   currentPeriodOf(payer: string): Promise<bigint>;
+  // On-chain period open time, 0 when nothing recorded yet.
+  periodOpenedAt(payer: string, periodId: bigint): Promise<bigint>;
+  keeperCloseAllowed(payer: string): Promise<boolean>;
+  // Payers who opted in to keeper close, from KeeperCloseAllowedSet
+  // events, latest setting per payer. Configured payers are merged in
+  // by the keeper, so a payer who opts in in the app is served with no
+  // environment edit.
+  discoverPeriodPayers(): Promise<string[]>;
   periodInfo(payer: string, periodId: bigint): Promise<{ closed: boolean; finalized: boolean }>;
   periodTotalHandle(payer: string, periodId: bigint): Promise<string>;
   closePeriod(payer: string): Promise<string>;
   finalizePeriod(payer: string, periodId: bigint, d: PublicDecryption): Promise<string>;
   currentEpoch(): Promise<bigint>;
+  // On-chain epoch open time, 0 for epoch 0 (opened at deployment).
+  epochOpenedAt(epochId: bigint): Promise<bigint>;
   epochInfo(epochId: bigint): Promise<{ closed: boolean; finalized: boolean }>;
   // Outstanding, deposited, liquidity, accruedFees, in that order.
   epochHandles(epochId: bigint): Promise<[string, string, string, string]>;
   closeEpoch(): Promise<string>;
   finalizeEpoch(epochId: bigint, d: PublicDecryption): Promise<string>;
-  // Returns null when public decryption is not ready yet.
-  publicDecrypt(handles: string[]): Promise<PublicDecryption | null>;
+  // Returns null when public decryption is not ready yet. The job key
+  // is logged once per call, which is once per job per pass, so a
+  // permanently stuck finalize names itself instead of waiting silently.
+  publicDecrypt(handles: string[], job: string): Promise<PublicDecryption | null>;
 }
 
 export type KeeperDeps = {
@@ -120,10 +134,21 @@ export class Keeper {
     }
   }
 
+  // Explicit ids in config win. With none configured the keeper serves
+  // every schedule the router has created, so a schedule made in the app
+  // runs with no environment edit.
+  private async scheduleIdsToServe(): Promise<bigint[]> {
+    if (this.deps.config.scheduleIds.length > 0) return this.deps.config.scheduleIds;
+    const count = await this.deps.chain.scheduleCount();
+    const ids: bigint[] = [];
+    for (let id = 0n; id < count; id++) ids.push(id);
+    return ids;
+  }
+
   async runSchedules(): Promise<JobOutcome[]> {
     const outcomes: JobOutcome[] = [];
     const now = await this.deps.chain.nowSeconds();
-    for (const scheduleId of this.deps.config.scheduleIds) {
+    for (const scheduleId of await this.scheduleIdsToServe()) {
       if (this.killSwitchOn()) {
         outcomes.push({ key: `schedule:${scheduleId}`, status: "skipped", reason: "kill switch on" });
         continue;
@@ -141,13 +166,11 @@ export class Keeper {
       // Execute strictly before operator expiry. At or after expiry, stop.
       // The boundary second itself is treated as expired here even though
       // current OpenZeppelin source may still allow it (docs/LIMITS.md).
+      // A configured expiry adds a 30 second safety margin. Without one the
+      // token's own isOperator check below is the authority, because it
+      // already accounts for the grant's expiry.
       const expiry = this.deps.config.operatorExpiryBySchedule[scheduleId.toString()];
-      if (expiry === undefined) {
-        outcomes.push({ key, status: "skipped", reason: "operator expiry not configured for schedule" });
-        log("warn", "keeper.schedule.no-expiry", { job: key });
-        continue;
-      }
-      if (now + 30 >= expiry) {
+      if (expiry !== undefined && now + 30 >= expiry) {
         outcomes.push({ key, status: "skipped", reason: "operator grant expired or within 30 seconds of expiry" });
         log("warn", "keeper.schedule.expired", { job: key });
         continue;
@@ -169,7 +192,20 @@ export class Keeper {
 
   async runPeriods(): Promise<JobOutcome[]> {
     const outcomes: JobOutcome[] = [];
-    for (const payer of this.deps.config.periodPayers) {
+    const now = await this.deps.chain.nowSeconds();
+    // Configured payers plus every payer who opted in on chain.
+    const seen = new Set<string>();
+    const payers: string[] = [];
+    for (const payer of [
+      ...this.deps.config.periodPayers,
+      ...(await this.deps.chain.discoverPeriodPayers()),
+    ]) {
+      const key = payer.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      payers.push(payer);
+    }
+    for (const payer of payers) {
       if (this.killSwitchOn()) {
         outcomes.push({ key: `period:${payer}`, status: "skipped", reason: "kill switch on" });
         continue;
@@ -184,7 +220,7 @@ export class Keeper {
         const key = `period-finalize:${payer}:${periodId}`;
         if (!info.closed || info.finalized) continue;
         const handle = await this.deps.chain.periodTotalHandle(payer, periodId);
-        const decryption = await this.deps.chain.publicDecrypt([handle]);
+        const decryption = await this.deps.chain.publicDecrypt([handle], key);
         if (!decryption) {
           outcomes.push({ key, status: "waiting", reason: "public decryption not ready" });
           waitingFinalize = true;
@@ -196,15 +232,27 @@ export class Keeper {
           );
         }
       }
-      // Closing is a one-shot operator action per state file: the due
-      // flag left on must not close a fresh empty period every pass.
-      // Clear the period-close-once record to close another period.
+      // Close is decided from chain state, not the state file: the
+      // payer must have opted in, and the current period must be at
+      // least periodSeconds old by its on-chain openedAt. The job key
+      // carries the period id, so each period closes once and a wiped
+      // state file cannot close a fresh empty period: its openedAt is
+      // the previous close, seconds ago. A period with nothing
+      // recorded reads openedAt 0 and never closes from the keeper.
       if (this.deps.config.closePeriodsDue && !waitingFinalize && !this.killSwitchOn()) {
-        outcomes.push(
-          await this.runIdempotent(`period-close-once:${payer}`, () =>
-            this.deps.chain.closePeriod(payer),
-          ),
-        );
+        const key = `period-close:${payer}:${current}`;
+        if (!(await this.deps.chain.keeperCloseAllowed(payer))) {
+          outcomes.push({ key, status: "skipped", reason: "payer has not opted in to keeper close" });
+        } else {
+          const openedAt = await this.deps.chain.periodOpenedAt(payer, current);
+          if (openedAt === 0n || BigInt(now) - openedAt < BigInt(this.deps.config.periodSeconds)) {
+            outcomes.push({ key, status: "waiting", reason: "period age below cadence" });
+          } else {
+            outcomes.push(
+              await this.runIdempotent(key, () => this.deps.chain.closePeriod(payer)),
+            );
+          }
+        }
       } else if (current === 0n && !this.deps.config.closePeriodsDue) {
         outcomes.push({ key: `period:${payer}`, status: "waiting", reason: "no closed period and close not due" });
       }
@@ -214,15 +262,36 @@ export class Keeper {
 
   async runEpochs(): Promise<JobOutcome[]> {
     const outcomes: JobOutcome[] = [];
+    const chain = this.deps.chain;
     const epochIds = [...this.deps.config.epochIds];
     if (this.deps.config.closeEpochDue && !this.killSwitchOn()) {
-      const epochKey = `epoch-close:${this.deps.config.epochIds.join("-") || "current"}`;
-      const closeOutcome = await this.runIdempotent(epochKey, () => this.deps.chain.closeEpoch());
-      outcomes.push(closeOutcome);
-      // Finalise the epoch just closed in the same pass when possible.
-      if (closeOutcome.status === "done" || closeOutcome.status === "skipped") {
-        const current = await this.deps.chain.currentEpoch();
-        if (current > 0n && !epochIds.includes(current - 1n)) epochIds.push(current - 1n);
+      const current = await chain.currentEpoch();
+      // One close job per epoch number, so each epoch closes once and
+      // the next one can follow. The cadence is decided from chain
+      // state: the current epoch openedAt is the previous close time,
+      // so a wiped state file cannot close a fresh epoch early. Epoch
+      // 0 opened at deployment and reads 0; closing it is the explicit
+      // operator action of turning closeEpochDue on.
+      const now = await chain.nowSeconds();
+      const openedAt = await chain.epochOpenedAt(current);
+      if (current > 0n && !(await chain.epochInfo(current - 1n)).finalized) {
+        outcomes.push({ key: `epoch-close:${current}`, status: "waiting", reason: `epoch ${current - 1n} is not finalized yet` });
+      } else if (openedAt !== 0n && BigInt(now) - openedAt < BigInt(this.deps.config.epochSeconds)) {
+        outcomes.push({ key: `epoch-close:${current}`, status: "waiting", reason: "epoch cadence not reached" });
+      } else {
+        const closed = await this.runIdempotent(`epoch-close:${current}`, () => chain.closeEpoch());
+        outcomes.push(closed);
+        // With explicit ids, finalize the epoch just closed in this pass.
+        if (closed.status === "done" && epochIds.length > 0 && !epochIds.includes(current)) {
+          epochIds.push(current);
+        }
+      }
+    }
+    // Serve every epoch that is not finalized yet, with no ids to configure.
+    if (epochIds.length === 0) {
+      const current = await chain.currentEpoch();
+      for (let id = 0n; id < current; id++) {
+        if (!(await chain.epochInfo(id)).finalized) epochIds.push(id);
       }
     }
     // Epochs finalize strictly in close order on chain (the fee index
@@ -257,7 +326,7 @@ export class Keeper {
         }
       }
       const handles = await this.deps.chain.epochHandles(epochId);
-      const decryption = await this.deps.chain.publicDecrypt([...handles]);
+      const decryption = await this.deps.chain.publicDecrypt([...handles], key);
       if (!decryption) {
         outcomes.push({ key, status: "waiting", reason: "public decryption not ready" });
         break;
