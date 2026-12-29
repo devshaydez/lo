@@ -7,7 +7,7 @@ import { LoWalletProvider, type LoWallet } from "./wallet-context";
 import { BSC_TESTNET_CHAIN_ID } from "../lib/config";
 
 function Inner({ children }: { children: ReactNode }) {
-  const { ready, authenticated, user, login, logout } = usePrivy();
+  const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   const { wallets } = useWallets();
   const { sendTransaction } = useSendTransaction();
   const embedded = wallets.find((w) => w.walletClientType === "privy") ?? wallets[0];
@@ -27,7 +27,7 @@ function Inner({ children }: { children: ReactNode }) {
     sendTransaction: async ({ to, data, sponsor }) => {
       const result = await sendTransaction(
         {
-          to: to as `0x${string}`,
+          to: (to ?? undefined) as `0x${string}` | undefined,
           data: data as `0x${string}`,
           chainId: BSC_TESTNET_CHAIN_ID,
         },
@@ -36,6 +36,7 @@ function Inner({ children }: { children: ReactNode }) {
       );
       return result.hash;
     },
+    getAccessToken: async () => getAccessToken(),
     getSigner: async () => {
       if (!embedded) throw new Error("Sign in first.");
       const provider = await embedded.getEthereumProvider();

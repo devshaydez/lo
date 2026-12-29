@@ -11,6 +11,8 @@ export function getAppConfig(): AppConfig {
       NEXT_PUBLIC_LO_SPONSOR_GAS: process.env.NEXT_PUBLIC_LO_SPONSOR_GAS,
       NEXT_PUBLIC_BSC_TESTNET_RPC_URL:
         process.env.NEXT_PUBLIC_BSC_TESTNET_RPC_URL,
+      NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE:
+        process.env.NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE,
     },
     deploymentsJson,
   );

@@ -10,22 +10,22 @@ export default function VerifyPage() {
     <>
       <h1>Public verify</h1>
       <p>
-        Period totals, pool solvency, contract addresses and code hashes from
+        Period totals, the pool lent-within-deposits flag and liquidity, contract addresses and code hashes from
         deployments.json, the leak table and the verify command. No sign in
         needed. No line items are ever shown here.
       </p>
       <article className="card">
-        <h3>Period totals and pool solvency</h3>
+        <h3>Period totals and pool epoch snapshot</h3>
         {config.deployed ? (
           <p role="status">
-            Finalised period totals and the pool solvency flag are read from
+            Finalised period totals, the lent-within-deposits flag and liquidity are read from
             chain after close. If none are finalised yet, this section stays
             empty rather than estimating.
           </p>
         ) : (
           <p className="state state-unavailable" role="status">
             Unavailable: Lo contracts are not deployed yet, so there are no
-            period totals or pool solvency figures. Nothing is estimated.
+            period totals or pool epoch figures. Nothing is estimated.
           </p>
         )}
         <VisibilityPanel action="public-verify" />

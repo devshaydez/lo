@@ -9,7 +9,7 @@ const STEPS = [
   ["Next payment repays first", "Repayment waterfall, then the rest reaches the contractor.", "/contractor"],
   ["Accountant reads until expiry", "Delegated read only books with a countdown. Revocation ends access sooner.", "/accountant"],
   ["Verifier sees one proof", "Yes or no against a threshold, with label and expiry. Amount never revealed.", "/verifier"],
-  ["Public verifies totals", "Period total, pool solvency, addresses, code hashes, leak table and verify command.", "/verify"],
+  ["Public verifies totals", "Period total, pool lent-within-deposits flag and liquidity, addresses, code hashes, leak table and verify command.", "/verify"],
 ] as const;
 
 export default function DemoPage() {
