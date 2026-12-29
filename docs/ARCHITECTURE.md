@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 195 source, 240 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 198 source, 243 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.
@@ -70,8 +70,8 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | LO_MULTIPLIER | deploy script | Advance limit multiplier |
 | LO_FEE_BPS | deploy script | Advance fee in basis points |
 | LO_ADVANCE_RATE_BPS | deploy script | Invoice advance rate in basis points |
-| LO_CEILING | deploy script | Encrypted per contractor pool advance ceiling, micro units |
-| LO_INVOICE_CEILING | deploy script | Encrypted per contractor invoice advance ceiling, micro units |
+| LO_CEILING | deploy script | Encrypted per contractor pool advance ceiling, micro units, default 1000000000000 (1,000,000 test USDT, approved 2026-12-29) |
+| LO_INVOICE_CEILING | deploy script | Encrypted per contractor invoice advance ceiling, micro units, default 1000000000000 (1,000,000 test USDT, approved 2026-12-29) |
 | LO_KEEPER_ADDRESS | deploy script | Keeper address to wire at deploy time, frozen by renounce |
 | LO_ISSUER_ADDRESS | deploy script | Issuer address to set at deploy time, frozen by renounce |
 | LO_ALLOW_TESTNET_PROBE | probe script | Probe approval flag, Shay only, default off |

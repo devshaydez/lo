@@ -53,11 +53,13 @@ import {
   classifyExisting,
   emptyDeployState,
   encryptUint64WithSdk,
+  evaluateGasPreflight,
   evaluateReadback,
   functionAbi,
   hasApproval,
   isStepDone,
   missingRequiredFunctions,
+  parseDeployParameters,
   planRenounce,
   recordStep,
   recordTransaction,
@@ -87,14 +89,6 @@ const ARTIFACT_NAMES: Record<string, string> = {
   mockUSD: 'MockUSD',
   mockConfidentialToken: 'MockConfidentialToken',
 };
-
-function envBigInt(name: string, fallback: string, min: bigint, max: bigint): bigint {
-  const raw = process.env[name] ?? fallback;
-  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a non-negative integer.`);
-  const value = BigInt(raw);
-  if (value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}.`);
-  return value;
-}
 
 function artifactFor(key: string): { abi: unknown[]; bytecode: string } {
   const name = ARTIFACT_NAMES[key];
@@ -134,11 +128,8 @@ async function main(): Promise<void> {
   }
 
   // Validate every parameter before deploying anything.
-  const multiplier = envBigInt('LO_MULTIPLIER', '2', 1n, 10n);
-  const feeBps = envBigInt('LO_FEE_BPS', '500', 0n, 5000n);
-  const advanceRateBps = envBigInt('LO_ADVANCE_RATE_BPS', '8000', 1n, 10000n);
-  const ceiling = envBigInt('LO_CEILING', '5000000', 1n, 10n ** 15n);
-  const invoiceCeiling = envBigInt('LO_INVOICE_CEILING', ceiling.toString(), 1n, 10n ** 15n);
+  const { multiplier, feeBps, advanceRateBps, ceiling, invoiceCeiling } =
+    parseDeployParameters(process.env);
   const keeper = process.env.LO_KEEPER_ADDRESS;
   if (keeper && !ADDRESS_RE.test(keeper)) throw new Error('LO_KEEPER_ADDRESS must be an address.');
   const issuer = process.env.LO_ISSUER_ADDRESS;
@@ -188,6 +179,42 @@ async function main(): Promise<void> {
   }
   if (!isLocal && !isBscTestnet) {
     throw new Error(`Refusing to deploy to unsupported chain ${chainId}. Lo is BSC testnet only.`);
+  }
+  // Gas wallet preflight, read-only, before any transaction. Renounce
+  // freezes the keeper and issuer addresses, so both must already hold
+  // tBNB when the deploy stage starts. Local dry run is unaffected.
+  if (isBscTestnet && stage === 'deploy') {
+    const gasWallets = [
+      { role: 'deployer' as const, address: deployerAddress },
+      { role: 'keeper' as const, address: keeper as string },
+      { role: 'issuer' as const, address: issuer as string },
+    ];
+    const balances = await Promise.all(
+      gasWallets.map(async (wallet) => ({
+        ...wallet,
+        balanceWei: await pc.getBalance({ address: wallet.address }),
+      })),
+    );
+    for (const wallet of balances) {
+      console.log(`Gas preflight: ${wallet.role} ${wallet.address} holds ${wallet.balanceWei} wei tBNB.`);
+    }
+    const gasFailures = evaluateGasPreflight(balances);
+    if (gasFailures.length > 0) {
+      throw new Error(
+        'Refusing to deploy to BSC testnet with an unfunded gas wallet:\n- ' +
+          gasFailures.join('\n- '),
+      );
+    }
+  }
+  if (isBscTestnet && stage === 'renounce') {
+    const deployerBalance = await pc.getBalance({ address: deployerAddress });
+    console.log(`Gas preflight: deployer ${deployerAddress} holds ${deployerBalance} wei tBNB.`);
+    const gasFailures = evaluateGasPreflight([
+      { role: 'deployer', address: deployerAddress, balanceWei: deployerBalance },
+    ]);
+    if (gasFailures.length > 0) {
+      throw new Error('Refusing to renounce with an unfunded gas wallet:\n- ' + gasFailures.join('\n- '));
+    }
   }
   if (isLocal && stage === 'renounce') {
     throw new Error(

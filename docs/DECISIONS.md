@@ -1,9 +1,10 @@
-# Decisions Shay approves before renounce
+# Decisions Shay approved before renounce
 
-Status: proposals, not facts. Nothing here is set on chain. Shay approves
-or changes each line before the deploy stage, and the renounce stage
-freezes all of it. Values below are the deploy script defaults, justified
-at demo scale. Test money only: amounts are test stablecoin on BSC
+Status: approved by Shay on 2026-12-29. Two lines changed from the
+proposal, both ceilings raised to 1,000,000 test USDT per contractor,
+and everything else stayed as proposed. Nothing here is set on chain
+yet. The renounce stage freezes all of it. Values below are the deploy
+script defaults. Test money only: amounts are test stablecoin on BSC
 testnet and no real funds move.
 
 ## What renounce freezes
@@ -32,9 +33,9 @@ contractor advances and invoices, lender deposit, withdraw and fee
 claim, epoch and period finalize (permissionless), payer execution of
 their own schedules and period close.
 
-## Proposed defaults for Shay to approve or change
+## Approved values
 
-| Decision | Proposal | Why, at demo scale |
+| Decision | Approved value | Why |
 |---|---|---|
 | Keeper address | A dedicated hot wallet Shay controls, separate from the deployer, key only in the Render host env | After renounce `closeEpoch` is keeper-only, so epochs stop closing if this key is lost. Finalize stays permissionless, schedules can still be executed by each payer, and period close stays with each payer, so a lost keeper degrades automation, it does not freeze funds. Lenders can always withdraw and claim, including while an epoch finalization is pending |
 | Keeper backup | Shay keeps an offline backup of the keeper key before renounce | There is no rotation after renounce, so the backup plan is key recovery, not a second address. A second funded address cannot take over `closeEpoch` |
@@ -42,10 +43,10 @@ their own schedules and period close.
 | Multiplier (`LO_MULTIPLIER`) | 2 | Advance limit is running total times multiplier minus outstanding. At 2, a contractor who has been paid 0.5 test USDT through Lo can advance up to 1 test USDT gross. Brief scale, and the ceiling below still bounds it |
 | Advance fee (`LO_FEE_BPS`) | 500, which is 5 percent | Fee is deducted upfront and accrues to lenders pro-rata. On a 0.4 test USDT advance the fee is 0.02, visible in the demo fee claim without eating the advance |
 | Invoice advance rate (`LO_ADVANCE_RATE_BPS`) | 8000, which is 80 percent | A 0.5 test USDT accepted invoice advances 0.4. The remaining 20 percent is the residual at settlement |
-| Pool ceiling (`LO_CEILING`) | 5000000 micro units, which is 5 test USDT | Per-contractor aggregate advance ceiling. Ten times a 0.5 demo payment, so the demo never hits it, and a colluding payer and contractor pair can extract at most 5 test USDT from lenders |
-| Invoice ceiling (`LO_INVOICE_CEILING`) | 5000000 micro units, which is 5 test USDT | Same bound for factoring, where a fake accepted invoice needs no real payment behind it. The ceiling is the whole defence, so it stays at demo scale, not production scale |
+| Pool ceiling (`LO_CEILING`) | 1000000000000 micro units, which is 1,000,000 test USDT | Per-contractor aggregate advance ceiling. Renounce freezes it, so it sits far above any realistic demo advance, for example 2,000 test USDT, and still bounds what a colluding payer and contractor pair can extract from lenders at 1,000,000 test USDT. Test tokens have no value, so the high bound costs nothing |
+| Invoice ceiling (`LO_INVOICE_CEILING`) | 1000000000000 micro units, which is 1,000,000 test USDT | Same bound for factoring, where a fake accepted invoice needs no real payment behind it. Renounce freezes it, so a realistic demo invoice never hits it, and the ceiling still bounds collusion extraction at 1,000,000 test USDT |
 
-## Fee share time weighting: Shay decision
+## Fee share time weighting: approved
 
 Fee shares use the record position at epoch close, with no time
 weighting. Depositing just before an epoch closes earns a pro-rata share
@@ -53,7 +54,7 @@ of that whole epoch fees with no time at risk. The bounds today: deposit
 is blocked while a closed epoch is unfinalized, so nobody can buy in
 after the snapshot, and the keeper controls epoch length.
 
-Proposal: keep the record position rule for this deployment. Time
+Approved by Shay on 2026-12-29: keep the record position rule for this deployment. Time
 weighting encrypted positions needs per lender time integrals or
 repeated position snapshots, which adds HCU to every lender action and
 new freeze and clamp-shape risk before the probe has even run. At demo
@@ -61,10 +62,27 @@ scale the sniped amount is a share of test fees. If Shay wants time
 weighting, it is a contract change before the probe, not after deploy,
 because renounce freezes the pool logic.
 
-## How Shay approves
+## Mock token capacity, checked read-only on 2026-12-29
 
-Shay confirms the keeper and issuer addresses and either approves the
-parameter proposals above or names replacements. The deploy stage
-refuses BSC testnet without `LO_KEEPER_ADDRESS` and `LO_ISSUER_ADDRESS`,
-records every parameter in deployments.json, and refuses a resume with
-changed parameters, so what Shay approved is what gets frozen.
+The fund flow mints USDCMock, approves the wrapper, then wraps into
+cUSDCMock. Checked against BSC testnet chain 97 with read-only calls
+only, no transaction sent: USDCMock `mint(address,uint256)` simulated
+successfully from an arbitrary caller for both 2,000 test USDT and
+1,000,000 test USDT, so minting is permissionless at demo scale and no
+per-call cap showed at those amounts. Its total supply already stood
+above one billion test USDT. cUSDCMock `underlying()` returns the
+USDCMock address and both tokens report 6 decimals. A wrap simulation
+without allowance reverted with the standard insufficient allowance
+error at both amounts, which is the step the app approval covers, and
+no amount cap error appeared. The app amount input has no cap below
+realistic demo amounts. A big demo can mint and wrap in one pass each.
+
+## How approval is enforced
+
+Shay approved the values above on 2026-12-29 and still confirms the
+keeper and issuer addresses themselves. The deploy stage refuses BSC
+testnet without `LO_KEEPER_ADDRESS` and `LO_ISSUER_ADDRESS`, checks
+read-only that the deployer, keeper and issuer wallets each hold tBNB
+before any transaction, records every parameter in deployments.json,
+and refuses a resume with changed parameters, so what Shay approved is
+what gets frozen.

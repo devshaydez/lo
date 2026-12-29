@@ -15,10 +15,12 @@ import {
   auditorAccessBytecodeRecord,
   classifyExisting,
   emptyDeployState,
+  evaluateGasPreflight,
   encryptUint64WithSdk,
   evaluateReadback,
   functionAbi,
   missingRequiredFunctions,
+  parseDeployParameters,
   planRenounce,
   recordStep,
   recordTransaction,
@@ -69,6 +71,47 @@ void describe('deploy script logic (audit findings 1, 2 and 4)', function () {
       () => requireApproval({ LO_ALLOW_TESTNET_DEPLOY: 'shay-approved' }, 'LO_ALLOW_TESTNET_RENOUNCE', 'renounce'),
       /Refusing/,
     );
+  });
+
+  void it('deploy parameter defaults are the values Shay approved on 2026-12-29', function () {
+    const params = parseDeployParameters({});
+    assert.equal(params.multiplier, 2n);
+    assert.equal(params.feeBps, 500n);
+    assert.equal(params.advanceRateBps, 8000n);
+    assert.equal(params.ceiling, 1_000_000_000_000n);
+    assert.equal(params.invoiceCeiling, 1_000_000_000_000n);
+  });
+
+  void it('invoice ceiling default is explicit and never inherits the pool ceiling', function () {
+    const poolOnly = parseDeployParameters({ LO_CEILING: '7000000' });
+    assert.equal(poolOnly.ceiling, 7_000_000n);
+    assert.equal(poolOnly.invoiceCeiling, 1_000_000_000_000n);
+    const invoiceOnly = parseDeployParameters({ LO_INVOICE_CEILING: '9000000' });
+    assert.equal(invoiceOnly.ceiling, 1_000_000_000_000n);
+    assert.equal(invoiceOnly.invoiceCeiling, 9_000_000n);
+    assert.throws(() => parseDeployParameters({ LO_CEILING: '1000000000000001' }), /LO_CEILING/);
+    assert.throws(() => parseDeployParameters({ LO_INVOICE_CEILING: '0' }), /LO_INVOICE_CEILING/);
+  });
+
+  void it('gas preflight refuses zero tBNB on keeper, issuer or deployer', function () {
+    const funded = [
+      { role: 'deployer' as const, address: DEPLOYER, balanceWei: 1n },
+      { role: 'keeper' as const, address: ROUTER, balanceWei: 1n },
+      { role: 'issuer' as const, address: '0x3333333333333333333333333333333333333333', balanceWei: 1n },
+    ];
+    assert.deepEqual(evaluateGasPreflight(funded), []);
+    const keeperEmpty = evaluateGasPreflight(
+      funded.map((w) => (w.role === 'keeper' ? { ...w, balanceWei: 0n } : w)),
+    );
+    assert.equal(keeperEmpty.length, 1);
+    assert.match(keeperEmpty[0], /Keeper .* holds 0 tBNB.*renounce freezes/);
+    const issuerEmpty = evaluateGasPreflight(
+      funded.map((w) => (w.role === 'issuer' ? { ...w, balanceWei: 0n } : w)),
+    );
+    assert.equal(issuerEmpty.length, 1);
+    assert.match(issuerEmpty[0], /Issuer .* holds 0 tBNB.*renounce freezes/);
+    const allEmpty = evaluateGasPreflight(funded.map((w) => ({ ...w, balanceWei: 0n })));
+    assert.equal(allEmpty.length, 3);
   });
 
   void it('encrypts the ceiling with the SDK encryptValues shape from app/lib/fhe.ts', async function () {

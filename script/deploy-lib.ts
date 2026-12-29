@@ -232,6 +232,83 @@ export function hasApproval(env: Record<string, string | undefined>, name: strin
   return env[name] === APPROVAL_VALUE;
 }
 
+// Deploy parameters Shay approved on 2026-12-29. Both ceilings are
+// 1,000,000 test USDT per contractor (1000000000000 micro units), set
+// explicitly and independently: the invoice ceiling never inherits the
+// pool ceiling value silently. Renounce freezes both ceilings, so they
+// sit far above any realistic demo invoice or advance, while still
+// bounding what a colluding payer and contractor pair can extract from
+// lenders. Test money only, no real funds move.
+export const DEFAULT_CEILING_MICRO_UNITS = '1000000000000';
+
+export interface DeployParameters {
+  multiplier: bigint;
+  feeBps: bigint;
+  advanceRateBps: bigint;
+  ceiling: bigint;
+  invoiceCeiling: bigint;
+}
+
+function envBigInt(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: string,
+  min: bigint,
+  max: bigint,
+): bigint {
+  const raw = env[name] ?? fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a non-negative integer.`);
+  const value = BigInt(raw);
+  if (value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}.`);
+  return value;
+}
+
+export function parseDeployParameters(
+  env: Record<string, string | undefined>,
+): DeployParameters {
+  return {
+    multiplier: envBigInt(env, 'LO_MULTIPLIER', '2', 1n, 10n),
+    feeBps: envBigInt(env, 'LO_FEE_BPS', '500', 0n, 5000n),
+    advanceRateBps: envBigInt(env, 'LO_ADVANCE_RATE_BPS', '8000', 1n, 10000n),
+    ceiling: envBigInt(env, 'LO_CEILING', DEFAULT_CEILING_MICRO_UNITS, 1n, 10n ** 15n),
+    invoiceCeiling: envBigInt(
+      env,
+      'LO_INVOICE_CEILING',
+      DEFAULT_CEILING_MICRO_UNITS,
+      1n,
+      10n ** 15n,
+    ),
+  };
+}
+
+// Gas wallet preflight for the testnet deploy stage. Renounce freezes
+// the keeper and issuer addresses, so both must hold tBNB before the
+// single deploy starts, not after. The deployer needs gas for the
+// deploy itself. Pure evaluation, balances are read by the caller.
+export interface GasWalletBalance {
+  role: 'deployer' | 'keeper' | 'issuer';
+  address: string;
+  balanceWei: bigint;
+}
+
+export function evaluateGasPreflight(wallets: GasWalletBalance[]): string[] {
+  const failures: string[] = [];
+  for (const wallet of wallets) {
+    if (wallet.balanceWei > 0n) continue;
+    if (wallet.role === 'deployer') {
+      failures.push(
+        `Deployer ${wallet.address} holds 0 tBNB. Fund it before the deploy stage.`,
+      );
+    } else {
+      failures.push(
+        `${wallet.role === 'keeper' ? 'Keeper' : 'Issuer'} ${wallet.address} holds 0 tBNB. ` +
+          'Fund it before the deploy stage, because renounce freezes this address and it cannot be swapped afterwards.',
+      );
+    }
+  }
+  return failures;
+}
+
 export interface DeployState {
   stage: string;
   completedSteps: string[];
