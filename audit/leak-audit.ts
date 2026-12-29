@@ -157,7 +157,7 @@ export function analyze(run: RecordedRun): LeakRow[] {
   rows.push({
     question: 'Can I estimate the pool balance?',
     verdict: 'PUBLIC BY DESIGN',
-    evidence: `Before epoch finalisation the liquidity handle is an opaque 32 byte value (${liquidityHandles.length} samples, no plaintext amount in logs). Epoch close ${epochClose ? 'is present in this run' : 'is not in this run'} and makes total outstanding versus total deposited publicly decryptable by design once finalised. That solvency total is intentional. Per lender and per borrower figures stay encrypted.`,
+    evidence: `Before epoch finalisation the liquidity handle is an opaque 32 byte value (${liquidityHandles.length} samples, no plaintext amount in logs). Epoch close ${epochClose ? 'is present in this run' : 'is not in this run'} and makes the epoch snapshot publicly decryptable by design once finalised: total outstanding, total deposited, liquidity and cumulative accrued fees, with the lentWithinDeposits flag and utilisation derived from them. That aggregate publication is intentional. The flag measures lent out within deposits only and cannot detect a default. Per lender and per borrower figures stay encrypted.`,
   });
 
   // Advance repaid timing.

@@ -195,16 +195,24 @@ const epochSim = await ctx.pc.simulateContract({
 });
 await measure('AdvancePool.closeEpoch', ctx.pool.write.closeEpoch({ account: ctx.keeper.account }));
 {
+  // Four snapshot handles in contract order: outstanding, deposited,
+  // liquidity, cumulative accrued fees. The proof must cover all four.
   const handles = await ctx.pool.read.epochHandles([epochSim.result]);
-  const both = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
-    encryptedValues: [handles[0], handles[1]],
+  const decrypted = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
+    encryptedValues: [handles[0], handles[1], handles[2], handles[3]],
   });
   await measure('AdvancePool.finalizeEpoch', ctx.pool.write.finalizeEpoch(
-    [epochSim.result, both.abiEncodedCleartexts ?? both.checkSignaturesArgs.abiEncodedCleartexts,
-     both.decryptionProof ?? both.checkSignaturesArgs.decryptionProof],
+    [epochSim.result,
+     decrypted.abiEncodedCleartexts ?? decrypted.checkSignaturesArgs.abiEncodedCleartexts,
+     decrypted.decryptionProof ?? decrypted.checkSignaturesArgs.decryptionProof],
     { account: ctx.stranger.account },
   ));
 }
+// Fee claim after the epoch finalize moved the fee index. The lender
+// held the record position at epoch close, so this settles and pays
+// their pro-rata share of the advance fee accrued above.
+await measure('AdvancePool.claimFees',
+  ctx.pool.write.claimFees({ account: ctx.lender.account }));
 
 const output = {
   label: 'Local FHE mock estimates only. Chain 31337, mock confidential token. Not BSC testnet measurements.',
