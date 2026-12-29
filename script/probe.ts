@@ -60,6 +60,7 @@ import {
   emptyProbeRecord,
   evaluateExpiryBoundary,
   nextProbeStep,
+  normalizeClearValues,
   probeComplete,
   probeGate,
   recordProbeStep,
@@ -267,7 +268,7 @@ async function main(): Promise<void> {
     return encryptUint64WithSdk({ client, contractAddress, userAddress: holderAddress, value });
   }
   // User decrypt exactly as app/lib/fhe.ts userDecryptHandles.
-  async function userDecrypt(contractAddress: string, handles: string[]): Promise<unknown[]> {
+  async function userDecrypt(contractAddress: string, handles: string[]) {
     const client: any = await fhevmClient();
     const transportKeyPair = await client.generateTransportKeyPair();
     const signedPermit = await client.signDecryptionPermit({
@@ -278,12 +279,14 @@ async function main(): Promise<void> {
       signer: holder,
       transportKeyPair,
     });
-    return client.decryptValues({
+    const values = await client.decryptValues({
       encryptedValues: handles,
       contractAddress,
       transportKeyPair,
       signedPermit,
     });
+    // ClearValue objects to plain values, AUDIT finding 49.
+    return normalizeClearValues(values as unknown[]);
   }
 
   console.log(`Lo staged probe: BSC TESTNET chain ${chainId}, holder ${holderAddress}, record ${recordPath}`);

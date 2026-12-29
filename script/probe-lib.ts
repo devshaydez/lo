@@ -279,3 +279,32 @@ export function evaluateExpiryBoundary(args: {
     detail: `Observed block timestamp ${args.observedBlockTimestamp} is before expiry ${args.until}. The boundary was not reached.`,
   };
 }
+
+// Decrypt results are ClearValue objects, not plain values: value, type
+// (uint64, bool, address, without the e prefix), handle and typedValue
+// getters, toString ClearValue<euint64>. Live probe step 5 failed on
+// BigInt(String(decrypted)) for this reason (AUDIT finding 49). Same
+// normalization as app/lib/fhe.ts, duplicated because scripts do not
+// import app code: bigint for euint*, boolean for ebool, string for
+// eaddress, SDK number values for euint8/16/32 become bigint.
+export type ClearPlainValue = bigint | boolean | string;
+
+export function normalizeClearValue(input: unknown): ClearPlainValue {
+  if (input && typeof input === 'object' && 'value' in input) {
+    const clear = input as { value: unknown; type?: unknown };
+    const type = typeof clear.type === 'string' ? clear.type.replace(/^e/, '') : '';
+    if (type === 'bool') return Boolean(clear.value);
+    if (type === 'address') return String(clear.value);
+    if (type.startsWith('uint')) return BigInt(clear.value as bigint | number | string);
+    return normalizeClearValue(clear.value);
+  }
+  if (typeof input === 'bigint' || typeof input === 'boolean' || typeof input === 'string') {
+    return input;
+  }
+  if (typeof input === 'number') return BigInt(input);
+  throw new Error('Decrypt returned a value the probe cannot read.');
+}
+
+export function normalizeClearValues(values: readonly unknown[]): ClearPlainValue[] {
+  return values.map(normalizeClearValue);
+}

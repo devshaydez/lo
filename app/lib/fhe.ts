@@ -87,6 +87,36 @@ export async function encryptUint64For(args: {
   return { externalEuint64: result.encryptedValues[0], inputProof: result.inputProof };
 }
 
+// Decrypt results are ClearValue objects, not plain values: a frozen
+// class with value, type (uint64, bool, address, without the e prefix),
+// handle and typedValue getters, and a toString of ClearValue<euint64>
+// that deliberately hides the value. Live probe step 5 failed on
+// BigInt(String(decrypted)) for exactly this reason (AUDIT finding 49).
+// Normalize at this boundary so every consumer gets plain values:
+// bigint for euint*, boolean for ebool, string for eaddress. The SDK
+// returns number for euint8/16/32, converted to bigint here.
+export type ClearPlainValue = bigint | boolean | string;
+
+export function normalizeClearValue(input: unknown): ClearPlainValue {
+  if (input && typeof input === "object" && "value" in input) {
+    const clear = input as { value: unknown; type?: unknown };
+    const type = typeof clear.type === "string" ? clear.type.replace(/^e/, "") : "";
+    if (type === "bool") return Boolean(clear.value);
+    if (type === "address") return String(clear.value);
+    if (type.startsWith("uint")) return BigInt(clear.value as bigint | number | string);
+    return normalizeClearValue(clear.value);
+  }
+  if (typeof input === "bigint" || typeof input === "boolean" || typeof input === "string") {
+    return input;
+  }
+  if (typeof input === "number") return BigInt(input);
+  throw new Error("Decrypt returned a value Lo cannot read.");
+}
+
+export function normalizeClearValues(values: readonly unknown[]): ClearPlainValue[] {
+  return values.map(normalizeClearValue);
+}
+
 // User decryption. The embedded wallet signs the decryption permit
 // silently; the UI shows the number, not a signature prompt. Signer is the
 // viem wallet client backed by the Privy embedded wallet.
@@ -97,7 +127,7 @@ export async function userDecryptHandles(args: {
   signer: unknown;
   delegatorAddress?: string;
   rpcUrl?: string | null;
-}): Promise<unknown[]> {
+}): Promise<ClearPlainValue[]> {
   const contractAddress = requireDeployed(args.contractAddress);
   const client: any = await fhevmClient(args.rpcUrl);
   const transportKeyPair = await client.generateTransportKeyPair();
@@ -116,7 +146,7 @@ export async function userDecryptHandles(args: {
     transportKeyPair,
     signedPermit,
   });
-  return values as unknown[];
+  return normalizeClearValues(values as unknown[]);
 }
 
 // Public decryption for period totals and pool epoch snapshots once a close has
@@ -124,13 +154,13 @@ export async function userDecryptHandles(args: {
 export async function publicDecryptHandles(args: {
   handles: string[];
   rpcUrl?: string | null;
-}): Promise<unknown[]> {
+}): Promise<ClearPlainValue[]> {
   if (!args.handles.length) throw new Error("No public handles to decrypt.");
   const client: any = await fhevmClient(args.rpcUrl);
   const values = await client.decryptPublicValues({
     encryptedValues: args.handles,
   });
-  return values as unknown[];
+  return normalizeClearValues(values as unknown[]);
 }
 
 // Public decryption with the KMS signatures a finalize call needs
@@ -138,7 +168,7 @@ export async function publicDecryptHandles(args: {
 // values plus the abi encoded cleartexts and decryption proof exactly as
 // the contracts verify them.
 export type PublicDecryption = {
-  clearValues: unknown[];
+  clearValues: ClearPlainValue[];
   abiEncodedCleartexts: string;
   decryptionProof: string;
 };
@@ -152,11 +182,7 @@ export async function publicDecryptWithProof(args: {
   const result = await client.decryptPublicValuesWithSignatures({
     encryptedValues: args.handles,
   });
-  const clearValues = (result.clearValues as unknown[]).map((v) =>
-    v && typeof v === "object" && "value" in (v as Record<string, unknown>)
-      ? (v as Record<string, unknown>).value
-      : v,
-  );
+  const clearValues = normalizeClearValues(result.clearValues as unknown[]);
   return {
     clearValues,
     abiEncodedCleartexts: result.checkSignaturesArgs.abiEncodedCleartexts as string,

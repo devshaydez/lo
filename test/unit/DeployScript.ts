@@ -43,6 +43,8 @@ import {
   markChainOnlyPending,
   probeChainOnly,
   nextProbeStep,
+  normalizeClearValue,
+  normalizeClearValues,
   probeComplete,
   probeGate,
   recordProbeStep,
@@ -283,6 +285,46 @@ void describe('deploy script logic (audit findings 1, 2 and 4)', function () {
     assert.throws(() => auditorAccessBytecodeRecord(''), /creation bytecode/);
     assert.throws(() => auditorAccessBytecodeRecord('0x'), /creation bytecode/);
     assert.throws(() => auditorAccessBytecodeRecord('not-hex'), /creation bytecode/);
+  });
+});
+
+void describe('ClearValue normalization (audit finding 49)', function () {
+  // Fixtures mirror the SDK ClearValue class: value, type without the e
+  // prefix, handle, typedValue, and a value-hiding toString.
+  function clearValue(type: string, value: unknown) {
+    return {
+      get value() { return value; },
+      get type() { return type; },
+      get handle() { return { fheType: `e${type}` }; },
+      get typedValue() { return { type, value }; },
+      toString() { return `ClearValue<e${type}>`; },
+    };
+  }
+
+  void it('normalizes euint64, ebool and eaddress ClearValues to plain values', function () {
+    assert.equal(normalizeClearValue(clearValue('uint64', 20000n)), 20000n);
+    assert.equal(normalizeClearValue(clearValue('bool', true)), true);
+    assert.equal(
+      normalizeClearValue(clearValue('address', '0x1111111111111111111111111111111111111111')),
+      '0x1111111111111111111111111111111111111111',
+    );
+    // SDK returns number for euint8/16/32; consumers get bigint.
+    assert.equal(normalizeClearValue(clearValue('uint32', 7)), 7n);
+    assert.deepEqual(
+      normalizeClearValues([clearValue('uint64', 1n), clearValue('bool', false)]),
+      [1n, false],
+    );
+    // The exact live failure: BigInt over the normalized value works.
+    assert.equal(BigInt(String(normalizeClearValue(clearValue('uint64', 20000n)))), 20000n);
+  });
+
+  void it('passes plain values through and refuses unreadable ones', function () {
+    assert.equal(normalizeClearValue(5n), 5n);
+    assert.equal(normalizeClearValue(false), false);
+    assert.equal(normalizeClearValue('0xabc'), '0xabc');
+    assert.equal(normalizeClearValue(9), 9n);
+    assert.throws(() => normalizeClearValue(null), /cannot read/);
+    assert.throws(() => normalizeClearValue(undefined), /cannot read/);
   });
 });
 
