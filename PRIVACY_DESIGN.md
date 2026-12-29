@@ -44,7 +44,7 @@ Plain statement first: Zama FHE encrypts values. It does not hide addresses. Any
 | Income proof yes or no | Income proof | Encrypted | Named verifier only. The contractor is not granted the result | Validity until expiry or revocation | Contractor revokes validity. A saved handle can still be decrypted, so verifiers must check isValid |
 | Income proof threshold | Income proof computation only, not stored | Encrypted input | Nobody after creation | Not stored | Not applicable |
 | Period total paid | Period totals | Encrypted until close, public after finalize | Payer and payer AuditorAccess before close, anyone after finalize | Permanent once finalized | Cannot be unpublished. Line items stay encrypted |
-| Invite email, role, expiry, bound wallet | App server Postgres store, durable across restarts | Server side plaintext, token stored as hash only, email from verified Privy session | Server operator | Until bound, expired or revoked | Invite expiry and one-time token. No amounts are stored server side |
+| Invite email, role, expiry, bound wallet | App server Postgres store, durable across restarts | Server side plaintext, token stored as hash only, email from verified Privy session | Server operator, and any signed in user through the lookup: signed in users can check whether an email is a Lo user and get its wallet address, which is how pay by email resolves. The lookup is rate limited and needs a verified Privy session. It returns the wallet address only, no amounts, balances or roles | Until bound, expired or revoked | Invite expiry and one-time token. No amounts are stored server side |
 | Keeper schedule ids, operator expiry, job keys | Keeper config and state file | Server side plaintext | Keeper operator | While configured | Kill switch, config removal. No amounts or keys beyond the keeper gas wallet |
 | Addresses, timing, payment existence, token contract | Chain | Public | Anyone | Permanent | Cannot be revoked |
 
@@ -58,6 +58,7 @@ Plain statement first: Zama FHE encrypts values. It does not hide addresses. Any
 - The verifier sees one yes or no. They do not see the amount or the threshold.
 - The keeper sees schedule ids, timing and public totals. It decrypts nothing. Only the payer or the registered keeper can execute a due schedule.
 - The public sees addresses, timing, existence, workflow status and finalized totals.
+- Signed in users can check whether an email is a Lo user and get its wallet address through the rate limited lookup, so pay by email can resolve. Anyone with an account can therefore test an email for Lo membership and learn the wallet behind it. Amounts, balances and roles are not returned.
 
 ## Known leaks and mitigation or accepted limit
 

@@ -68,7 +68,7 @@ Neither flag is ever set on the host.
 Server routes verify the Privy session from the access token signature
 and profile, so invite bind email, invite creation identity, lookup and
 the drip recipient all come from Privy, never from the request body. The
-drip also refuses a recipient that already holds tBNB, read over RPC.
+drip refills only below 0.002 tBNB, read over RPC, so an account that spent most of one drip can top up again under the per-address rate limit. A recipient at or above the threshold is refused.
 
 ## Configuration
 

@@ -1,18 +1,18 @@
 # Evidence
 
-Status: local evidence only. Nothing is deployed, there are no testnet transactions, no live demo and no explorer links yet. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes and the 2026-12-29 decision approval. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
+Status: local evidence only. Nothing is deployed, there are no testnet transactions, no live demo and no explorer links yet. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
 
 ## Test counts, source against executed
 
-Source counts are test cases written in the files, counted by grep for it and test declarations. Executed counts are what the runners reported. App executed exceeds source because loop cases expand at runtime: one case runs for each of the 38 contract actions and one for each role route. Every other suite executes exactly its source count.
+Source counts are test cases written in the files, counted by grep for it and test declarations. Executed counts are what the runners reported. App executed exceeds source because loop cases expand at runtime: one case runs for each of the 39 contract actions and one for each role route. Every other suite executes exactly its source count.
 
 | Suite | Source cases | Executed | Command |
 |---|---:|---:|---|
 | Contracts and deploy script, unit plus invariant, local FHE mock | 105 | 105 passing | `npm test` |
-| App | 62 | 107 passing | `npm run test:app` |
+| App | 73 | 119 passing | `npm run test:app` |
 | Keeper | 22 | 22 passing | `npm run test:keeper` |
 | Leak audit and verify CLI | 12 | 12 passing | `npm run test:audit-cli` |
-| Total | 201 | 246 passing | `npm run test:all` |
+| Total | 212 | 258 passing | `npm run test:all` |
 
 Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight. Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
 
