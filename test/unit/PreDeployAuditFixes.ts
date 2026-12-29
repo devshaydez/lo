@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  connect, deployLo, enc64, dec64, fund, setOperator, balanceOf,
+  connect, deployLo, enc64, dec64, expectDecryptFails, fund, setOperator, balanceOf,
   setupPaying, depositPool, pay, now, receipt, eventsNamed,
 } from '../support.ts';
 
@@ -100,13 +100,16 @@ void describe('Finding 5: InvoiceFactoring per-contractor ceiling', async functi
   });
 });
 
-async function closeAndFinalizeEpoch(ctx: any): Promise<any> {
+async function closeEpochOnly(ctx: any): Promise<bigint> {
   const sim = await ctx.pc.simulateContract({
     address: ctx.pool.address, abi: ctx.pool.abi, functionName: 'closeEpoch', args: [],
     account: ctx.keeper.account,
   });
-  const epochId = sim.result;
   await ctx.pool.write.closeEpoch({ account: ctx.keeper.account });
+  return sim.result as bigint;
+}
+
+async function finalizeEpochById(ctx: any, epochId: bigint): Promise<any> {
   const handles = await ctx.pool.read.epochHandles([epochId]);
   const decrypted = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
     encryptedValues: [...handles],
@@ -118,6 +121,24 @@ async function closeAndFinalizeEpoch(ctx: any): Promise<any> {
     { account: ctx.stranger.account },
   );
   return ctx.pool.read.epochInfo([epochId]);
+}
+
+async function closeAndFinalizeEpoch(ctx: any): Promise<any> {
+  return finalizeEpochById(ctx, await closeEpochOnly(ctx));
+}
+
+async function claimFees(ctx: any, lender: any): Promise<string> {
+  return ctx.pool.write.claimFees({ account: lender.account });
+}
+
+async function pendingFees(ctx: any, lender: any): Promise<bigint> {
+  const handle = await ctx.pool.read.pendingFeesHandle([lender.account.address]);
+  return dec64(ctx, ctx.pool, handle, lender);
+}
+
+async function feeReserve(ctx: any): Promise<bigint> {
+  const handle = await ctx.pool.read.feeReserveHandle();
+  return dec64(ctx, ctx.pool, handle, ctx.owner);
 }
 
 async function requestPoolAdvance(ctx: any, contractor: any, payer: any, amount: bigint): Promise<void> {
@@ -146,5 +167,160 @@ void describe('Finding 6: AdvancePool epoch flag and liquidity', async function 
     assert.equal(info[3], 1_052_631n);
     assert.equal(info[4], 1_000_000n);
     assert.equal(info[5], 0n);
+  });
+});
+
+void describe('Pro-rata fee shares for AdvancePool lenders', async function () {
+  const connection = await connect();
+
+  void it('two lenders split epoch fees pro-rata to deposits, total never passes fees accrued', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 3_000_000n);
+    await depositPool(ctx, ctx.accountant, 1_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    const info = await closeAndFinalizeEpoch(ctx);
+    assert.equal(info[6], 20_000n);
+    const hashA = await claimFees(ctx, ctx.lender);
+    assert.equal(eventsNamed(await receipt(ctx, hashA), ctx.pool, 'FeesClaimed').length, 1);
+    await claimFees(ctx, ctx.accountant);
+    // 3 to 1 deposits split the 20,000 fee 15,000 and 5,000.
+    assert.equal(await balanceOf(ctx, ctx.lender), 15_000n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 5_000n);
+    assert.equal(await feeReserve(ctx), 0n);
+    assert.equal(await pendingFees(ctx, ctx.lender), 0n);
+    const pendingHandle = await ctx.pool.read.pendingFeesHandle([ctx.lender.account.address]);
+    await expectDecryptFails(dec64(ctx, ctx.pool, pendingHandle, ctx.stranger));
+    // A second claim pays nothing. Fees are claimed exactly once.
+    await claimFees(ctx, ctx.lender);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.lender), 15_000n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 5_000n);
+  });
+
+  void it('rounding dust stays in the fee reserve', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 300_000n);
+    await depositPool(ctx, ctx.accountant, 100_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    // Fee is 6,173. Exact shares are 4,629.75 and 1,543.25, so floored
+    // claims pay 4,629 and 1,543 and 1 unit of dust stays in reserve.
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 123_460n);
+    await closeAndFinalizeEpoch(ctx);
+    await claimFees(ctx, ctx.lender);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.lender), 4_629n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 1_543n);
+    assert.equal(await feeReserve(ctx), 1n);
+  });
+
+  void it('deposit after an epoch is finalized does not steal prior fees', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 2_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    await closeAndFinalizeEpoch(ctx);
+    await depositPool(ctx, ctx.accountant, 2_000_000n);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 0n);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+    // A later epoch with no new fees pays nobody again.
+    await closeAndFinalizeEpoch(ctx);
+    await claimFees(ctx, ctx.lender);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 0n);
+  });
+
+  void it('withdraw settles pending fees and cannot double claim them', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 2_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    await closeAndFinalizeEpoch(ctx);
+    const enc = await enc64(ctx, ctx.pool.address, ctx.lender, 1_000_000n);
+    await ctx.pool.write.withdraw([enc.externalEuint64, enc.inputProof], { account: ctx.lender.account });
+    assert.equal(await balanceOf(ctx, ctx.lender), 1_000_000n);
+    assert.equal(await pendingFees(ctx, ctx.lender), 20_000n);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 1_020_000n);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 1_020_000n);
+    const position = await ctx.pool.read.positionHandle([ctx.lender.account.address]);
+    assert.equal(await dec64(ctx, ctx.pool, position, ctx.lender), 1_000_000n);
+  });
+
+  void it('claim pays partly while fee cash is lent out and the rest after repayment', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 400_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 600_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    await closeAndFinalizeEpoch(ctx);
+    // Liquidity is the 20,000 fee cash. Withdrawing 10,000 principal
+    // leaves 10,000 cash, so the 20,000 fee claim pays half now.
+    const enc = await enc64(ctx, ctx.pool.address, ctx.lender, 10_000n);
+    await ctx.pool.write.withdraw([enc.externalEuint64, enc.inputProof], { account: ctx.lender.account });
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+    assert.equal(await pendingFees(ctx, ctx.lender), 10_000n);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+    // Repayment through the waterfall refills liquidity.
+    await pay(ctx, ctx.payer, ctx.contractor, 400_000n);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 30_000n);
+    assert.equal(await pendingFees(ctx, ctx.lender), 0n);
+    assert.equal(await feeReserve(ctx), 0n);
+  });
+
+  void it('position changes wait while a closed epoch is unfinalized, epochs finalize in order', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 2_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    const first = await closeEpochOnly(ctx);
+    const second = await closeEpochOnly(ctx);
+    await assert.rejects(finalizeEpochById(ctx, second));
+    const encDeposit = await enc64(ctx, ctx.pool.address, ctx.accountant, 100_000n);
+    await assert.rejects(ctx.pool.write.deposit(
+      [encDeposit.externalEuint64, encDeposit.inputProof], { account: ctx.accountant.account },
+    ));
+    const encWithdraw = await enc64(ctx, ctx.pool.address, ctx.lender, 100_000n);
+    await assert.rejects(ctx.pool.write.withdraw(
+      [encWithdraw.externalEuint64, encWithdraw.inputProof], { account: ctx.lender.account },
+    ));
+    await assert.rejects(claimFees(ctx, ctx.lender));
+    await finalizeEpochById(ctx, first);
+    // Still one closed epoch waiting, so position changes still wait.
+    await assert.rejects(claimFees(ctx, ctx.lender));
+    await finalizeEpochById(ctx, second);
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+  });
+
+  void it('record position at epoch close governs that epoch fees', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 1_000_000n);
+    await depositPool(ctx, ctx.accountant, 1_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
+    // The lender withdraws all principal before epoch close, forfeiting
+    // the unfinalized epoch share to the lender who stayed.
+    const enc = await enc64(ctx, ctx.pool.address, ctx.lender, 1_000_000n);
+    await ctx.pool.write.withdraw([enc.externalEuint64, enc.inputProof], { account: ctx.lender.account });
+    await closeAndFinalizeEpoch(ctx);
+    await claimFees(ctx, ctx.lender);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.lender), 1_000_000n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 20_000n);
+    assert.equal(await feeReserve(ctx), 0n);
   });
 });

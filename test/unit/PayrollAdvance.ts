@@ -243,15 +243,17 @@ void describe('C5 AdvancePool', async function () {
     const pubOut = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[0] });
     const pubDep = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[1] });
     const pubLiq = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[2] });
+    const pubFees = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[3] });
     assert.equal(pubOut.clearValue, 400_000n);
     assert.equal(pubDep.clearValue, 2_000_000n);
     // Liquidity is deposits minus the 380k net advance, so utilisation
     // is visible next to the lentWithinDeposits flag.
     assert.equal(pubLiq.clearValue, 1_620_000n);
-    // Finalize needs one proof over all three handles in order. The mock
+    assert.equal(pubFees.clearValue, 20_000n);
+    // Finalize needs one proof over all four handles in order. The mock
     // helper signs per handle set through the client public decrypt path.
     const both = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
-      encryptedValues: [handles[0], handles[1], handles[2]],
+      encryptedValues: [handles[0], handles[1], handles[2], handles[3]],
     }).catch(() => null);
     if (both) {
       await ctx.pool.write.finalizeEpoch(
@@ -265,6 +267,7 @@ void describe('C5 AdvancePool', async function () {
       assert.equal(info[3], 400_000n);
       assert.equal(info[4], 2_000_000n);
       assert.equal(info[5], 1_620_000n);
+      assert.equal(info[6], 20_000n);
     } else {
       throw new Error('multi-handle public decrypt with signatures unavailable in mock client');
     }
