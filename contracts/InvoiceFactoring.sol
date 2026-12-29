@@ -20,9 +20,21 @@ import {LoToken} from "./LoToken.sol";
 /// manufacture an accepted invoice with no real payment, so the ceiling
 /// is the bound on what that pair can extract from lenders. Zero until
 /// the owner sets it, so no advance can pass before then.
-/// An advance that does not fit liquidity clamps to zero and still marks
-/// the invoice advanced, so the on-chain shape does not reveal the clamp.
-/// The contractor can decrypt their own advance to see what landed.
+/// An advance that does not fit liquidity or the ceiling clamps to zero
+/// and still marks the invoice advanced, with the same writes and event
+/// as a landed advance, so status does not reveal the clamp. The invoice
+/// stays retryable until an advance actually lands: a retry is gated in
+/// encrypted form on advance outstanding still being zero, so a landed
+/// advance can never be drawn twice and a clamped attempt can be
+/// retried after the pool is funded or the ceiling is raised. Leak
+/// tradeoff, stated plainly: the retry transaction itself is public, so
+/// an observer may infer the contractor believes the first attempt
+/// clamped, or is probing, and a successful retry timing may suggest
+/// liquidity or the ceiling changed. The contract never confirms the
+/// clamp, and amounts, ceiling and liquidity stay encrypted. Keeping
+/// status at issued after a clamp would instead confirm the clamp to
+/// every observer, which leaks more. The contractor can decrypt their
+/// own advance to see what landed.
 /// Status is plaintext because it is workflow state, not an amount.
 contract InvoiceFactoring is LoBase {
     enum Status {
@@ -184,20 +196,30 @@ contract InvoiceFactoring is LoBase {
         emit InvoiceAccepted(invoiceId, msg.sender);
     }
 
-    /// @notice Take the advance. Only the contractor, only once, while
-    /// the invoice is issued, payer accepted, unsettled and not past due.
-    /// Clamps to zero above liquidity.
+    /// @notice Take the advance, or retry a clamped attempt. Only the
+    /// contractor, while the invoice is issued or advanced but not yet
+    /// landed, payer accepted, unsettled and not past due. Clamps to
+    /// zero above liquidity or the ceiling, and to zero once an advance
+    /// has landed, so the same call shape covers first attempt, retry
+    /// and a repeat after landing.
     function advanceAgainstInvoice(uint256 invoiceId) external nonReentrant {
         Invoice storage invoice = _invoices[invoiceId];
         if (!invoice.exists) revert NoInvoice();
         if (invoice.contractor != msg.sender) revert NotContractor();
-        if (invoice.status != Status.Issued || invoice.settlementStarted) revert InvoiceNotIssued();
+        if (
+            (invoice.status != Status.Issued && invoice.status != Status.Advanced) || invoice.settlementStarted
+        ) revert InvoiceNotIssued();
         if (!invoice.payerAccepted) revert InvoiceNotAccepted();
         if (block.timestamp > invoice.dueDate) revert InvoicePastDue();
         invoice.status = Status.Advanced;
 
         euint64 advance = _bpsOf(invoice.faceValue, advanceRateBps);
         ebool ok = FHE.le(advance, _liquidity);
+        // Retry gate in encrypted form: only an invoice with no landed
+        // advance outstanding can draw. A zero advance stays retryable
+        // and keeps paying zero, so it cannot be used to drain either.
+        euint64 alreadyOutstanding = _ensure64(invoice.advanceOutstanding);
+        ok = FHE.and(ok, FHE.eq(alreadyOutstanding, _zero64()));
         // Ceiling is per contractor in aggregate across invoices, not per
         // invoice: outstanding plus this advance must fit under it, so
         // splitting a fake invoice into many cannot drain lenders.
@@ -209,8 +231,8 @@ contract InvoiceFactoring is LoBase {
         ebool landed = FHE.and(ok, FHE.eq(actual, granted));
         euint64 credited = FHE.select(landed, advance, _zero64());
 
-        invoice.advanceOutstanding = credited;
-        _grant64(credited, invoice.contractor, invoice.payer);
+        invoice.advanceOutstanding = _clampAdd(alreadyOutstanding, credited);
+        _grant64(invoice.advanceOutstanding, invoice.contractor, invoice.payer);
         _outstandingByContractor[msg.sender] = _clampAdd(contractorOutstanding, credited);
         _grant64(_outstandingByContractor[msg.sender], msg.sender);
         _totalOutstanding = _clampAdd(_totalOutstanding, credited);

@@ -324,3 +324,65 @@ void describe('Pro-rata fee shares for AdvancePool lenders', async function () {
     assert.equal(await feeReserve(ctx), 0n);
   });
 });
+
+void describe('Invoice advance retry after a clamp', async function () {
+  const connection = await connect();
+
+  void it('clamped attempt then funding the pool then retry succeeds exactly once', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositFactoring(ctx, ctx.lender, 100_000n);
+    const invoiceId = await issueAcceptedInvoice(ctx, ctx.contractor, ctx.payer, 500_000n);
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 0n);
+    const info = await ctx.factoring.read.invoiceInfo([invoiceId]);
+    assert.equal(info[3], 1);
+    await depositFactoring(ctx, ctx.lender, 500_000n);
+    const hash = await ctx.factoring.write.advanceAgainstInvoice(
+      [invoiceId], { account: ctx.contractor.account },
+    );
+    assert.equal(eventsNamed(await receipt(ctx, hash), ctx.factoring, 'InvoiceAdvanced').length, 1);
+    assert.equal(await balanceOf(ctx, ctx.contractor), 400_000n);
+    const outstanding = await ctx.factoring.read.advanceOutstandingHandle([invoiceId]);
+    assert.equal(await dec64(ctx, ctx.factoring, outstanding, ctx.contractor), 400_000n);
+    assert.equal(await factoringAggregate(ctx, ctx.contractor), 400_000n);
+    // Landed now: a further attempt clamps to zero, never a second draw.
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 400_000n);
+    assert.equal(await factoringAggregate(ctx, ctx.contractor), 400_000n);
+  });
+
+  void it('ceiling clamped attempt retries after the ceiling is raised, landed advance cannot redraw', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositFactoring(ctx, ctx.lender, 2_000_000n);
+    await setFactoringCeiling(ctx, 300_000n);
+    const invoiceId = await issueAcceptedInvoice(ctx, ctx.contractor, ctx.payer, 500_000n);
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 0n);
+    await setFactoringCeiling(ctx, 500_000n);
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 400_000n);
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 400_000n);
+    const totalOutstanding = await ctx.factoring.read.totalOutstandingHandle();
+    assert.equal(await dec64(ctx, ctx.factoring, totalOutstanding, ctx.owner), 400_000n);
+  });
+
+  void it('settlement after a clamped attempt consumes the retry right', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositFactoring(ctx, ctx.lender, 100_000n);
+    const invoiceId = await issueAcceptedInvoice(ctx, ctx.contractor, ctx.payer, 500_000n);
+    await ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 0n);
+    const enc = await enc64(ctx, ctx.router.address, ctx.payer, 500_000n);
+    await ctx.router.write.payInvoice(
+      [invoiceId, enc.externalEuint64, enc.inputProof], { account: ctx.payer.account },
+    );
+    await depositFactoring(ctx, ctx.lender, 1_000_000n);
+    await assert.rejects(ctx.factoring.write.advanceAgainstInvoice(
+      [invoiceId], { account: ctx.contractor.account },
+    ));
+  });
+});

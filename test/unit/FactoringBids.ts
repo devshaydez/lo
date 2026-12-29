@@ -73,7 +73,7 @@ void describe('C6 InvoiceFactoring', async function () {
     assert.equal(await dec64(ctx, ctx.factoring, outstanding, ctx.contractor), 0n);
   });
 
-  void it('advance above liquidity clamps to zero and still marks advanced', async function () {
+  void it('advance above liquidity clamps to zero, marks advanced and stays retryable', async function () {
     const ctx = await deployLo(connection);
     await setupPaying(ctx);
     await depositFactoring(ctx, 100_000n);
@@ -83,7 +83,13 @@ void describe('C6 InvoiceFactoring', async function () {
     assert.equal(await balanceOf(ctx, ctx.contractor), 0n);
     const info = await ctx.factoring.read.invoiceInfo([invoiceId]);
     assert.equal(info[3], 1);
-    await assert.rejects(ctx.factoring.write.advanceAgainstInvoice([invoiceId], { account: ctx.contractor.account }));
+    // Retryable, not consumed: a second attempt while still underfunded
+    // clamps to zero again with the same shape instead of reverting.
+    const retryHash = await ctx.factoring.write.advanceAgainstInvoice(
+      [invoiceId], { account: ctx.contractor.account },
+    );
+    assert.equal(eventsNamed(await receipt(ctx, retryHash), ctx.factoring, 'InvoiceAdvanced').length, 1);
+    assert.equal(await balanceOf(ctx, ctx.contractor), 0n);
   });
 
   void it('only the contractor can advance and only the named payer can settle', async function () {
