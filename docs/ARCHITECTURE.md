@@ -45,11 +45,11 @@ Role screens for payer, contractor, issuer, lender, accountant, verifier, public
 
 ## Keeper
 
-Reads schedule state, executes due schedules strictly before operator expiry with a 30 second margin (only the payer or the registered keeper can execute), finalizes closed periods and epochs in close order over the four epoch snapshot handles after public decryption is ready, retries with backoff and pre-send simulation, records idempotency keys, and stops on an env or file kill switch. It refuses chain 97 unless the approval flag is set by Shay. The keeper wallet holds only gas money.
+Reads schedule state, executes due schedules strictly before operator expiry with a 30 second margin (only the payer or the registered keeper can execute), finalizes closed periods and epochs in close order over the four epoch snapshot handles after public decryption is ready, retries with backoff and pre-send simulation, records idempotency keys, and stops on an env or file kill switch. It refuses chain 97 unless the approval flag is set by Shay. The keeper wallet holds only gas money. Node relayer calls need IPv4-first DNS on this host class: the keeper entry and chain setup, and the probe and deploy scripts, set dns.setDefaultResultOrder('ipv4first') before any fetch, because the IPv6 route to the Zama relayer closed the socket mid request (AUDIT finding 48). Browser app code is unchanged.
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 214 source, 260 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 218 source, 264 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.

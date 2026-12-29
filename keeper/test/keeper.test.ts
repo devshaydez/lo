@@ -307,3 +307,27 @@ describe("logging hygiene", () => {
     await expect(keeper.runOnce()).rejects.toThrow("Chain mismatch");
   });
 });
+
+describe("preferIpv4FirstDns (AUDIT finding 48)", () => {
+  it("sets ipv4first on the dns module", async () => {
+    const { preferIpv4FirstDns } = await import("../src/node-runtime.js");
+    const orders: string[] = [];
+    const ok = preferIpv4FirstDns({
+      setDefaultResultOrder: (order: string) => orders.push(order),
+    });
+    expect(ok).toBe(true);
+    expect(orders).toEqual(["ipv4first"]);
+  });
+
+  it("is guarded when the runtime lacks or rejects the setter", async () => {
+    const { preferIpv4FirstDns } = await import("../src/node-runtime.js");
+    expect(preferIpv4FirstDns({})).toBe(false);
+    expect(
+      preferIpv4FirstDns({
+        setDefaultResultOrder: () => {
+          throw new Error("unsupported");
+        },
+      }),
+    ).toBe(false);
+  });
+});

@@ -15,6 +15,11 @@ import { bscTestnet, hardhat, sepolia as viemSepolia } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import type { KeeperConfig } from "./config.js";
 import type { ChainClient, PublicDecryption, ScheduleInfo } from "./keeper.js";
+import { preferIpv4FirstDns } from "./node-runtime.js";
+
+// Relayer calls from Node need IPv4-first DNS on this host class:
+// the IPv6 route closed the socket mid request. See AUDIT finding 48.
+preferIpv4FirstDns();
 
 const routerAbi = parseAbi([
   "function scheduleInfo(uint256 scheduleId) view returns (address payer, address contractor, uint64 interval, uint64 nextDue, uint32 executionsLeft, bool cancelled, bool exists)",

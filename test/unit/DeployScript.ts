@@ -467,3 +467,28 @@ void describe('LoOperatorProbe (local FHE mock)', async function () {
     );
   });
 });
+
+describe('preferIpv4FirstDns (AUDIT finding 48)', () => {
+  it('sets ipv4first on the dns module', async () => {
+    const { preferIpv4FirstDns } = await import('../../script/node-runtime.ts');
+    const orders: string[] = [];
+    const ok = preferIpv4FirstDns({
+      setDefaultResultOrder: (order: string) => orders.push(order),
+    });
+    assert.equal(ok, true);
+    assert.deepEqual(orders, ['ipv4first']);
+  });
+
+  it('is guarded when the runtime lacks or rejects the setter', async () => {
+    const { preferIpv4FirstDns } = await import('../../script/node-runtime.ts');
+    assert.equal(preferIpv4FirstDns({}), false);
+    assert.equal(
+      preferIpv4FirstDns({
+        setDefaultResultOrder: () => {
+          throw new Error('unsupported');
+        },
+      }),
+      false,
+    );
+  });
+});

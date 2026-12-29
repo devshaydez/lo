@@ -68,6 +68,11 @@ import {
   type DeployState,
   type ReadbackCheck,
 } from './deploy-lib.ts';
+import { preferIpv4FirstDns } from './node-runtime.ts';
+
+// Relayer calls from Node need IPv4-first DNS on this host class:
+// the IPv6 route closed the socket mid request. See AUDIT finding 48.
+preferIpv4FirstDns();
 
 const C_USDC_MOCK = '0xbD875FBC6048461f703691793049Da082CeF9e78';
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;

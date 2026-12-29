@@ -8,13 +8,13 @@ Source counts are test cases written in the files, counted by grep for it and te
 
 | Suite | Source cases | Executed | Command |
 |---|---:|---:|---|
-| Contracts and deploy script, unit plus invariant, local FHE mock | 105 | 105 passing | `npm test` |
+| Contracts and deploy script, unit plus invariant, local FHE mock | 107 | 107 passing | `npm test` |
 | App | 75 | 121 passing | `npm run test:app` |
-| Keeper | 22 | 22 passing | `npm run test:keeper` |
+| Keeper | 24 | 24 passing | `npm run test:keeper` |
 | Leak audit and verify CLI | 12 | 12 passing | `npm run test:audit-cli` |
-| Total | 214 | 260 passing | `npm run test:all` |
+| Total | 218 | 264 passing | `npm run test:all` |
 
-Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight. Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
+Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight, and IPv4-first DNS tests for the Node relayer entry points (AUDIT finding 48). Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
 
 ## Builds
 

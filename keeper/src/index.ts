@@ -7,6 +7,11 @@ import { Keeper } from "./keeper.js";
 import { ViemChainClient } from "./chain.js";
 import { FileStore, MemoryStore } from "./store.js";
 import { log } from "./logger.js";
+import { preferIpv4FirstDns } from "./node-runtime.js";
+
+// Relayer calls from Node need IPv4-first DNS on this host class.
+// See AUDIT finding 48.
+preferIpv4FirstDns();
 
 async function main(): Promise<void> {
   const config = parseConfig(process.env);
