@@ -40,6 +40,7 @@ export async function deployLo(connection: any): Promise<any> {
   await router.write.setInvoiceFactoring([factoring.address]);
   await router.write.setPeriodTotals([periodTotals.address]);
   await router.write.setIncomeProof([incomeProof.address]);
+  await router.write.setKeeper([keeper.account.address]);
   // Demo payer opts in to keeper period close, as a real payer must.
   await periodTotals.write.setKeeperCloseAllowed([true], { account: payer.account });
 

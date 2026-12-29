@@ -44,6 +44,7 @@ contract PayrollRouter is LoBase {
     address public invoiceFactoring;
     address public periodTotals;
     address public incomeProof;
+    address public keeper;
 
     mapping(address => mapping(address => euint64)) private _runningTotals;
     mapping(address => mapping(address => euint64)) private _lastPayments;
@@ -70,6 +71,7 @@ contract PayrollRouter is LoBase {
     event InvoiceFactoringSet(address indexed invoiceFactoring);
     event PeriodTotalsSet(address indexed periodTotals);
     event IncomeProofSet(address indexed incomeProof);
+    event KeeperSet(address indexed keeper);
     event AuditorAccessSet(address indexed payer, address indexed auditorAccess);
     event Payment(uint256 indexed paymentId, address indexed payer, address indexed contractor);
     event BatchPayment(uint256 indexed firstPaymentId, address indexed payer, uint256 count);
@@ -87,6 +89,7 @@ contract PayrollRouter is LoBase {
     error ScheduleNotActive();
     error InvoiceMismatch();
     error InvoiceNotPayable();
+    error NotPayerOrKeeper();
 
     constructor(address token_, address registry_, address policy_) {
         if (token_ == address(0) || registry_ == address(0) || policy_ == address(0)) revert ZeroAddress();
@@ -125,6 +128,17 @@ contract PayrollRouter is LoBase {
     function setIncomeProof(address newIncomeProof) external onlyOwner {
         incomeProof = newIncomeProof;
         emit IncomeProofSet(newIncomeProof);
+    }
+
+    /// @notice Register the keeper allowed to execute due schedules.
+    /// Same owner set pattern as AdvancePool and PeriodTotals. Set the
+    /// keeper before renouncing ownership: after renounce the keeper
+    /// cannot rotate, and the payer can always execute their own
+    /// schedule, so a renounced router with no keeper still works.
+    /// Setting the zero address disables keeper execution.
+    function setKeeper(address newKeeper) external onlyOwner {
+        keeper = newKeeper;
+        emit KeeperSet(newKeeper);
     }
 
     /// @notice A payer registers their own AuditorAccess contract so
@@ -262,14 +276,18 @@ contract PayrollRouter is LoBase {
         emit ScheduleCreated(scheduleId, msg.sender, contractor);
     }
 
-    /// @notice Execute a due standing payment. Callable by anyone, in
-    /// practice the keeper. Policy, credential and operator expiry are
+    /// @notice Execute a due standing payment. Only the payer or the
+    /// registered keeper may execute, so a stranger cannot fire a
+    /// schedule at the due second while the payer is underfunded and
+    /// burn that period. Policy, credential and operator expiry are
     /// all rechecked at execution time and clamp to zero on failure. A
-    /// clamped execution still consumes one execution, so a keeper cannot
-    /// retry-spam a failing payment inside one period.
+    /// clamped execution by the payer or keeper still consumes one
+    /// execution, so a keeper cannot retry-spam a failing payment
+    /// inside one period.
     function executeScheduled(uint256 scheduleId) external nonReentrant returns (uint256 paymentId) {
         Schedule storage standing = _schedules[scheduleId];
         if (!standing.exists || standing.cancelled || standing.executionsLeft == 0) revert ScheduleNotActive();
+        if (msg.sender != standing.payer && msg.sender != keeper) revert NotPayerOrKeeper();
         if (block.timestamp < standing.nextDue) revert ScheduleNotDue();
         standing.executionsLeft -= 1;
         uint256 nextDue = uint256(standing.nextDue) + uint256(standing.interval);

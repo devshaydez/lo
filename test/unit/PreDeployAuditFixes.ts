@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   connect, deployLo, enc64, dec64, expectDecryptFails, fund, setOperator, balanceOf,
-  setupPaying, depositPool, pay, now, receipt, eventsNamed,
+  setupPaying, depositPool, pay, setPolicy, issueCredential, lastPayment, increaseTime, now, receipt, eventsNamed,
 } from '../support.ts';
 
 async function depositFactoring(ctx: any, lender: any, amount: bigint): Promise<void> {
@@ -384,5 +384,68 @@ void describe('Invoice advance retry after a clamp', async function () {
     await assert.rejects(ctx.factoring.write.advanceAgainstInvoice(
       [invoiceId], { account: ctx.contractor.account },
     ));
+  });
+});
+
+async function createSchedule(ctx: any, amount: bigint, executions: number): Promise<bigint> {
+  const t = await now(ctx);
+  const enc = await enc64(ctx, ctx.router.address, ctx.payer, amount);
+  const sim = await ctx.pc.simulateContract({
+    address: ctx.router.address, abi: ctx.router.abi, functionName: 'schedule',
+    args: [ctx.contractor.account.address, enc.externalEuint64, enc.inputProof, 3600n, t, executions],
+    account: ctx.payer.account,
+  });
+  await ctx.router.write.schedule(
+    [ctx.contractor.account.address, enc.externalEuint64, enc.inputProof, 3600n, t, executions],
+    { account: ctx.payer.account },
+  );
+  return sim.result as bigint;
+}
+
+void describe('Scheduled execution griefing', async function () {
+  const connection = await connect();
+
+  void it('stranger is refused without burning a period, payer and keeper can execute', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    const scheduleId = await createSchedule(ctx, 100_000n, 3);
+    const before = await ctx.router.read.scheduleInfo([scheduleId]);
+    await assert.rejects(ctx.router.write.executeScheduled(
+      [scheduleId], { account: ctx.stranger.account },
+    ));
+    await assert.rejects(ctx.router.write.executeScheduled(
+      [scheduleId], { account: ctx.contractor.account },
+    ));
+    const afterRefusal = await ctx.router.read.scheduleInfo([scheduleId]);
+    assert.equal(afterRefusal[3], before[3]);
+    assert.equal(afterRefusal[4], before[4]);
+    await ctx.router.write.executeScheduled([scheduleId], { account: ctx.payer.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 100_000n);
+    await increaseTime(ctx, 3600);
+    await ctx.router.write.executeScheduled([scheduleId], { account: ctx.keeper.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 200_000n);
+    const info = await ctx.router.read.scheduleInfo([scheduleId]);
+    assert.equal(info[4], 1);
+  });
+
+  void it('clamped run by the keeper still consumes one execution as before', async function () {
+    const ctx = await deployLo(connection);
+    await fund(ctx, ctx.payer, 20_000_000n);
+    await setPolicy(ctx, ctx.payer);
+    await issueCredential(ctx, ctx.contractor, true, 2);
+    // No operator grant, so the due execution clamps to zero.
+    const scheduleId = await createSchedule(ctx, 100_000n, 2);
+    const hash = await ctx.router.write.executeScheduled(
+      [scheduleId], { account: ctx.keeper.account },
+    );
+    assert.equal(eventsNamed(await receipt(ctx, hash), ctx.router, 'Payment').length, 1);
+    assert.equal(await lastPayment(ctx, ctx.payer, ctx.contractor), 0n);
+    const info = await ctx.router.read.scheduleInfo([scheduleId]);
+    assert.equal(info[4], 1);
+    // The next period still executes once the payer grants the operator.
+    await setOperator(ctx, ctx.payer, ctx.router.address);
+    await increaseTime(ctx, 3600);
+    await ctx.router.write.executeScheduled([scheduleId], { account: ctx.keeper.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 100_000n);
   });
 });
