@@ -449,3 +449,62 @@ void describe('Scheduled execution griefing', async function () {
     assert.equal(await balanceOf(ctx, ctx.contractor), 100_000n);
   });
 });
+
+void describe('Finding 4 contract side: renounce ownership', async function () {
+  const connection = await connect();
+
+  void it('AuditorAccess renounce is blocked and delegation still works after the attempt', async function () {
+    const ctx = await deployLo(connection);
+    await assert.rejects(ctx.auditor.write.renounceOwnership({ account: ctx.payer.account }));
+    assert.equal(
+      (await ctx.auditor.read.owner()).toLowerCase(),
+      ctx.payer.account.address.toLowerCase(),
+    );
+    const expiry = (await now(ctx)) + 3600n;
+    await ctx.auditor.write.delegate(
+      [ctx.accountant.account.address, ctx.router.address, expiry],
+      { account: ctx.payer.account },
+    );
+    assert.equal(await ctx.auditor.read.grantCount(), 1n);
+  });
+
+  void it('every system contract renounces and its owner setters freeze', async function () {
+    const ctx = await deployLo(connection);
+    const system = [
+      ctx.registry, ctx.policy, ctx.router, ctx.pool,
+      ctx.factoring, ctx.periodTotals, ctx.incomeProof, ctx.bids,
+    ];
+    for (const contract of system) {
+      await contract.write.renounceOwnership();
+      assert.equal(
+        await contract.read.owner(),
+        '0x0000000000000000000000000000000000000000',
+      );
+    }
+    await assert.rejects(ctx.registry.write.setIssuer([ctx.stranger.account.address, true]));
+    await assert.rejects(ctx.router.write.setKeeper([ctx.stranger.account.address]));
+    await assert.rejects(ctx.pool.write.setKeeper([ctx.stranger.account.address]));
+    await assert.rejects(ctx.factoring.write.setAdvanceRateBps([5000n]));
+    await assert.rejects(ctx.periodTotals.write.setKeeper([ctx.stranger.account.address]));
+    await assert.rejects(ctx.incomeProof.write.setRouter([ctx.stranger.account.address]));
+  });
+
+  void it('keeper set before renounce still executes schedules and closes epochs after renounce', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    const scheduleId = await createSchedule(ctx, 100_000n, 2);
+    await ctx.router.write.renounceOwnership();
+    await ctx.pool.write.renounceOwnership();
+    await assert.rejects(ctx.router.write.executeScheduled(
+      [scheduleId], { account: ctx.stranger.account },
+    ));
+    await ctx.router.write.executeScheduled([scheduleId], { account: ctx.keeper.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 100_000n);
+    await increaseTime(ctx, 3600);
+    await ctx.router.write.executeScheduled([scheduleId], { account: ctx.payer.account });
+    assert.equal(await balanceOf(ctx, ctx.contractor), 200_000n);
+    await ctx.pool.write.closeEpoch({ account: ctx.keeper.account });
+    const info = await ctx.pool.read.epochInfo([0n]);
+    assert.equal(info[0], true);
+  });
+});

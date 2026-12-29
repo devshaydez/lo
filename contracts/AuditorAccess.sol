@@ -54,12 +54,20 @@ contract AuditorAccess is LoBase {
 
     error InvalidDelegation();
     error ExpiryNotInFuture();
+    error RenounceNotAllowed();
 
     /// @param payer The payer who owns this auditor contract. Only they
     /// can delegate or revoke.
     constructor(address payer) {
         if (payer == address(0)) revert ZeroAddress();
         owner = payer;
+    }
+
+    /// @notice Renouncing would permanently freeze delegation management
+    /// for this payer, so it is blocked outright, not just discouraged.
+    /// System contracts renounce after wiring; AuditorAccess never does.
+    function renounceOwnership() external pure override {
+        revert RenounceNotAllowed();
     }
 
     /// @notice Delegate decryption of this contract handles in the context

@@ -56,9 +56,10 @@ abstract contract LoBase is ZamaBscConfig {
     /// and parameter setters can never run again. The planned deploy
     /// sequence treats this as an optional final step after end to end
     /// verification, decided by Shay, because it also freezes keeper
-    /// rotation and issuer changes. AuditorAccess owners must not
-    /// renounce: they would lose delegation management.
-    function renounceOwnership() external onlyOwner {
+    /// rotation and issuer changes, so keepers and ceilings are set
+    /// before renouncing. AuditorAccess overrides this to revert: its
+    /// owner must keep delegation management forever.
+    function renounceOwnership() external virtual onlyOwner {
         emit OwnershipTransferred(owner, address(0));
         owner = address(0);
     }
