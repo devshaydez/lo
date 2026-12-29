@@ -15,17 +15,42 @@ import {IPayrollRouterView} from "./interfaces/ILo.sol";
 /// fit in pool liquidity. Above any bound the advance clamps to zero with
 /// the same writes and event. Fee is deducted upfront: the contractor
 /// receives amount minus fee and owes the full amount, so the fee accrues
-/// into pool liquidity immediately and outstanding never exceeds net
-/// deposits. Fee distribution to lenders is pool level only in this
-/// version: positions are principal claims and accrued fees stay in
-/// liquidity. Pro-rata fee sharing is not implemented and is stated in
-/// the limits doc.
+/// into pool liquidity and the fee reserve immediately.
+/// Pro-rata fee shares: fhevm division only takes a plaintext divisor,
+/// so an encrypted position cannot be divided by encrypted total
+/// deposits on chain. Distribution therefore uses a plaintext fee index
+/// accumulator, the standard reward per share pattern adapted to FHE.
+/// Lender positions are the encrypted share units. The index only moves
+/// at epoch finalize, from the publicly decrypted epoch totals: the
+/// increment is epoch fees times FEE_INDEX_SCALE divided by deposits at
+/// epoch close, floored. A lender settles on deposit, withdraw and
+/// claim: pending fees grow by position times index movement since
+/// their snapshot, divided by the scale, floored, and the snapshot
+/// advances. Amounts, positions and pending fees stay encrypted; only
+/// epoch aggregate totals and the index are plaintext, which epoch
+/// publication already reveals. The position held at epoch close is the
+/// record position for that epoch fees: depositing during an epoch
+/// shares that epoch, withdrawing during an epoch forfeits the
+/// unfinalized epoch share to remaining lenders, and settled pending
+/// fees are preserved either way. Depositing after an epoch is
+/// finalized cannot claim that epoch. Deposit, withdraw and claim
+/// revert while a closed epoch is unfinalized, so no position can
+/// change between the close snapshot and the index update; finalize is
+/// permissionless. Claims pay the smaller of pending fees, fee reserve
+/// and liquidity, so a claim while fee cash is lent out pays partly and
+/// the rest stays pending for a later claim. Floored index and
+/// settlement math means total entitlements never pass epoch fees and
+/// rounding dust stays in the fee reserve.
 /// Repayment waterfall: the router asks quoteRepay for the split, moves
 /// the tokens, then calls confirmRepay with what actually moved, so an
 /// underfunded payment cannot reduce outstanding without paying.
-/// Epoch close marks total outstanding and total deposited publicly
-/// decryptable. Finalize verifies the KMS proof in a second transaction
-/// and stores the plaintext totals and solvency flag. Individual
+/// Epoch close marks total outstanding, total deposited and liquidity
+/// publicly decryptable. Finalize verifies the KMS proof in a second
+/// transaction and stores the plaintext totals plus lentWithinDeposits,
+/// which measures only whether gross outstanding fits inside net
+/// deposits. It cannot detect a default: a payer who stops paying
+/// changes neither total. Liquidity is published alongside so pool
+/// utilisation, the cash actually available, is visible. Individual
 /// positions stay encrypted.
 /// Trust limit, stated plainly: an advance is only safe if the payer
 /// actually keeps paying through Lo.
@@ -37,13 +62,26 @@ contract AdvancePool is LoBase {
     uint64 public multiplier;
     uint64 public feeBps;
 
+    /// @notice Fee index scale. Index movement of FEE_INDEX_SCALE means
+    /// one unit of fees per unit of deposits.
+    uint256 public constant FEE_INDEX_SCALE = 1e12;
+
+    /// @notice Plaintext cumulative fees per unit of deposits, scaled by
+    /// FEE_INDEX_SCALE. Moves only at epoch finalize.
+    uint256 public feeIndex;
+
     euint64 private _liquidity;
     euint64 private _totalDeposited;
     euint64 private _totalOutstanding;
     euint64 private _accruedFees;
+    euint64 private _feeReserve;
     euint64 private _ceiling;
+    uint256 private _nextEpochToFinalize;
+    uint64 private _lastFinalizedAccruedFees;
 
     mapping(address => euint64) private _positions;
+    mapping(address => euint64) private _pendingFees;
+    mapping(address => uint256) private _feeIndexSnapshot;
     mapping(address => mapping(address => euint64)) private _outstanding;
     mapping(address => euint64) private _outstandingByContractor;
     mapping(address => euint64) private _lastAdvanceNet;
@@ -51,11 +89,15 @@ contract AdvancePool is LoBase {
     struct Epoch {
         euint64 outstandingHandle;
         euint64 depositedHandle;
+        euint64 liquidityHandle;
+        euint64 accruedFeesHandle;
         uint64 outstanding;
         uint64 deposited;
+        uint64 liquidity;
+        uint64 accruedFees;
         bool closed;
         bool finalized;
-        bool solvent;
+        bool lentWithinDeposits;
     }
 
     mapping(uint256 => Epoch) private _epochs;
@@ -67,6 +109,7 @@ contract AdvancePool is LoBase {
     event CeilingSet(address indexed owner);
     event Deposited(address indexed lender);
     event Withdrawn(address indexed lender);
+    event FeesClaimed(address indexed lender);
     event AdvanceRequested(address indexed payer, address indexed contractor);
     event RepaymentConfirmed(address indexed payer, address indexed contractor);
     event EpochClosed(uint256 indexed epochId);
@@ -78,6 +121,8 @@ contract AdvancePool is LoBase {
     error InvalidParameters();
     error EpochNotClosed();
     error EpochAlreadyFinalized();
+    error EpochOutOfOrder();
+    error EpochFinalizationPending();
 
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
@@ -94,6 +139,7 @@ contract AdvancePool is LoBase {
         _totalDeposited = _zero64();
         _totalOutstanding = _zero64();
         _accruedFees = _zero64();
+        _feeReserve = _zero64();
         _ceiling = _zero64();
         _grantTotals();
         _grant64(_ceiling, owner);
@@ -126,6 +172,10 @@ contract AdvancePool is LoBase {
     }
 
     function deposit(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
+        _requireNoEpochFinalizationPending();
+        // Settle on the old position first, so a new deposit earns only
+        // index movement from now on and cannot claim earlier fees.
+        _settleFees(msg.sender);
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         euint64 actual = _zero64();
         if (LoToken.operatorActive(token, msg.sender, address(this))) {
@@ -142,6 +192,10 @@ contract AdvancePool is LoBase {
     /// @notice Withdraw principal, clamped to the lender position and to
     /// pool liquidity. Money lent out cannot be withdrawn until repaid.
     function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
+        _requireNoEpochFinalizationPending();
+        // Settle on the full position first. Settled pending fees stay
+        // claimable after a full principal withdraw, exactly once.
+        _settleFees(msg.sender);
         euint64 amount = FHE.fromExternal(amountInput, inputProof);
         ebool ok = FHE.and(
             FHE.le(amount, _ensure64(_positions[msg.sender])),
@@ -155,6 +209,45 @@ contract AdvancePool is LoBase {
         _grantTotals();
         _grant64(_positions[msg.sender], msg.sender);
         emit Withdrawn(msg.sender);
+    }
+
+    /// @notice Claim settled pro-rata fee shares. Pays the smaller of
+    /// pending fees, fee reserve and liquidity, all encrypted, with the
+    /// same event whether the claim pays in full, partly or zero. Any
+    /// unpaid remainder stays pending. Principal position is untouched.
+    function claimFees() external nonReentrant {
+        _requireNoEpochFinalizationPending();
+        _settleFees(msg.sender);
+        euint64 pending = _ensure64(_pendingFees[msg.sender]);
+        euint64 granted = _min64(pending, _min64(_feeReserve, _liquidity));
+        euint64 actual = LoToken.transfer(token, msg.sender, granted);
+        _pendingFees[msg.sender] = _subFloor(pending, actual);
+        _grant64(_pendingFees[msg.sender], msg.sender);
+        _feeReserve = _subFloor(_feeReserve, actual);
+        _liquidity = _subFloor(_liquidity, actual);
+        _grantTotals();
+        emit FeesClaimed(msg.sender);
+    }
+
+    /// @dev Credit pending fees for index movement since the lender
+    /// snapshot, on the position held right now. Callers settle before
+    /// changing that position. The snapshot advances by at most the
+    /// uint64 range per settle, so an absurd cumulative index settles
+    /// in chunks across calls instead of wrapping the multiplier.
+    function _settleFees(address lender) internal {
+        uint256 delta = feeIndex - _feeIndexSnapshot[lender];
+        uint64 chunk = delta > type(uint64).max ? type(uint64).max : uint64(delta);
+        euint64 earned = _zero64();
+        if (chunk > 0) {
+            earned = FHE.mulDiv(_ensure64(_positions[lender]), chunk, uint64(FEE_INDEX_SCALE));
+        }
+        _pendingFees[lender] = _clampAdd(_ensure64(_pendingFees[lender]), earned);
+        _grant64(_pendingFees[lender], lender);
+        _feeIndexSnapshot[lender] += chunk;
+    }
+
+    function _requireNoEpochFinalizationPending() internal view {
+        if (currentEpoch != _nextEpochToFinalize) revert EpochFinalizationPending();
     }
 
     /// @notice Request an advance against pay from one payer. The running
@@ -186,6 +279,7 @@ contract AdvancePool is LoBase {
         _totalOutstanding = _clampAdd(_totalOutstanding, creditedGross);
         _liquidity = _subFloor(_liquidity, actualNet);
         _accruedFees = _clampAdd(_accruedFees, creditedFee);
+        _feeReserve = _clampAdd(_feeReserve, creditedFee);
         _lastAdvanceNet[msg.sender] = actualNet;
         _grant64(_lastAdvanceNet[msg.sender], msg.sender);
         _grantTotals();
@@ -256,14 +350,22 @@ contract AdvancePool is LoBase {
         Epoch storage epoch = _epochs[epochId];
         epoch.outstandingHandle = _totalOutstanding;
         epoch.depositedHandle = _totalDeposited;
+        epoch.liquidityHandle = _liquidity;
+        epoch.accruedFeesHandle = _accruedFees;
         epoch.closed = true;
         FHE.makePubliclyDecryptable(epoch.outstandingHandle);
         FHE.makePubliclyDecryptable(epoch.depositedHandle);
+        FHE.makePubliclyDecryptable(epoch.liquidityHandle);
+        FHE.makePubliclyDecryptable(epoch.accruedFeesHandle);
         emit EpochClosed(epochId);
     }
 
     /// @notice Second step of public decryption. Anyone may finalize with
-    /// a valid KMS proof over the two snapshot handles, in that order.
+    /// a valid KMS proof over the four snapshot handles, in that order:
+    /// outstanding, deposited, liquidity, cumulative accrued fees.
+    /// Epochs finalize in close order, because the fee index increment
+    /// is the fee delta since the previous finalized epoch. Finalizing
+    /// also moves the fee index, so lender position changes wait for it.
     function finalizeEpoch(uint256 epochId, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof)
         external
         nonReentrant
@@ -271,30 +373,72 @@ contract AdvancePool is LoBase {
         Epoch storage epoch = _epochs[epochId];
         if (!epoch.closed) revert EpochNotClosed();
         if (epoch.finalized) revert EpochAlreadyFinalized();
-        bytes32[] memory handles = new bytes32[](2);
+        if (epochId != _nextEpochToFinalize) revert EpochOutOfOrder();
+        bytes32[] memory handles = new bytes32[](4);
         handles[0] = euint64.unwrap(epoch.outstandingHandle);
         handles[1] = euint64.unwrap(epoch.depositedHandle);
+        handles[2] = euint64.unwrap(epoch.liquidityHandle);
+        handles[3] = euint64.unwrap(epoch.accruedFeesHandle);
         FHE.checkSignatures(handles, abiEncodedCleartexts, decryptionProof);
-        (uint64 outstandingClear, uint64 depositedClear) = abi.decode(abiEncodedCleartexts, (uint64, uint64));
+        (uint64 outstandingClear, uint64 depositedClear, uint64 liquidityClear, uint64 accruedFeesClear) =
+            abi.decode(abiEncodedCleartexts, (uint64, uint64, uint64, uint64));
         epoch.outstanding = outstandingClear;
         epoch.deposited = depositedClear;
-        epoch.solvent = outstandingClear <= depositedClear;
+        epoch.liquidity = liquidityClear;
+        epoch.accruedFees = accruedFeesClear;
+        epoch.lentWithinDeposits = outstandingClear <= depositedClear;
         epoch.finalized = true;
+        // Cumulative accrued fees never decrease, so the delta is the
+        // fees earned in this epoch. With no deposits at close there is
+        // nobody to distribute to and the fees stay in the reserve.
+        uint64 feeDelta = accruedFeesClear > _lastFinalizedAccruedFees
+            ? accruedFeesClear - _lastFinalizedAccruedFees
+            : 0;
+        _lastFinalizedAccruedFees = accruedFeesClear;
+        if (depositedClear > 0 && feeDelta > 0) {
+            uint256 increment = (uint256(feeDelta) * FEE_INDEX_SCALE) / uint256(depositedClear);
+            // Cap one epoch increment at the uint64 multiplier range, a
+            // fee to deposits ratio of about 1.8e7. Fees past the cap
+            // stay in the reserve instead of wrapping settlement math.
+            if (increment > type(uint64).max) increment = type(uint64).max;
+            feeIndex += increment;
+        }
+        _nextEpochToFinalize = epochId + 1;
         emit EpochFinalized(epochId);
     }
 
     function epochInfo(uint256 epochId)
         external
         view
-        returns (bool closed, bool finalized, bool solvent, uint64 outstanding, uint64 deposited)
+        returns (
+            bool closed,
+            bool finalized,
+            bool lentWithinDeposits,
+            uint64 outstanding,
+            uint64 deposited,
+            uint64 liquidity,
+            uint64 accruedFees
+        )
     {
         Epoch storage epoch = _epochs[epochId];
-        return (epoch.closed, epoch.finalized, epoch.solvent, epoch.outstanding, epoch.deposited);
+        return (
+            epoch.closed,
+            epoch.finalized,
+            epoch.lentWithinDeposits,
+            epoch.outstanding,
+            epoch.deposited,
+            epoch.liquidity,
+            epoch.accruedFees
+        );
     }
 
-    function epochHandles(uint256 epochId) external view returns (euint64 outstanding, euint64 deposited) {
+    function epochHandles(uint256 epochId)
+        external
+        view
+        returns (euint64 outstanding, euint64 deposited, euint64 liquidity, euint64 accruedFees)
+    {
         Epoch storage epoch = _epochs[epochId];
-        return (epoch.outstandingHandle, epoch.depositedHandle);
+        return (epoch.outstandingHandle, epoch.depositedHandle, epoch.liquidityHandle, epoch.accruedFeesHandle);
     }
 
     function liquidityHandle() external view returns (euint64) {
@@ -311,6 +455,20 @@ contract AdvancePool is LoBase {
 
     function accruedFeesHandle() external view returns (euint64) {
         return _accruedFees;
+    }
+
+    function feeReserveHandle() external view returns (euint64) {
+        return _feeReserve;
+    }
+
+    /// @notice Settled pending fees only. Index movement since the last
+    /// settle is credited by the next deposit, withdraw or claim.
+    function pendingFeesHandle(address lender) external view returns (euint64) {
+        return _pendingFees[lender];
+    }
+
+    function feeIndexSnapshotOf(address lender) external view returns (uint256) {
+        return _feeIndexSnapshot[lender];
     }
 
     function ceilingHandle() external view returns (euint64) {
@@ -338,5 +496,6 @@ contract AdvancePool is LoBase {
         _grant64(_totalDeposited, owner);
         _grant64(_totalOutstanding, owner);
         _grant64(_accruedFees, owner);
+        _grant64(_feeReserve, owner);
     }
 }
