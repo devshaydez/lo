@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   connect, deployLo, enc64, dec64, fund, setOperator, balanceOf,
-  setupPaying, now, receipt, eventsNamed,
+  setupPaying, depositPool, pay, now, receipt, eventsNamed,
 } from '../support.ts';
 
 async function depositFactoring(ctx: any, lender: any, amount: bigint): Promise<void> {
@@ -97,5 +97,54 @@ void describe('Finding 5: InvoiceFactoring per-contractor ceiling', async functi
     await ctx.factoring.write.advanceAgainstInvoice([second], { account: ctx.contractor.account });
     assert.equal(await balanceOf(ctx, ctx.contractor), 250_000n);
     assert.equal(await factoringAggregate(ctx, ctx.contractor), 250_000n);
+  });
+});
+
+async function closeAndFinalizeEpoch(ctx: any): Promise<any> {
+  const sim = await ctx.pc.simulateContract({
+    address: ctx.pool.address, abi: ctx.pool.abi, functionName: 'closeEpoch', args: [],
+    account: ctx.keeper.account,
+  });
+  const epochId = sim.result;
+  await ctx.pool.write.closeEpoch({ account: ctx.keeper.account });
+  const handles = await ctx.pool.read.epochHandles([epochId]);
+  const decrypted = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
+    encryptedValues: [...handles],
+  });
+  await ctx.pool.write.finalizeEpoch(
+    [epochId,
+     decrypted.abiEncodedCleartexts ?? decrypted.checkSignaturesArgs.abiEncodedCleartexts,
+     decrypted.decryptionProof ?? decrypted.checkSignaturesArgs.decryptionProof],
+    { account: ctx.stranger.account },
+  );
+  return ctx.pool.read.epochInfo([epochId]);
+}
+
+async function requestPoolAdvance(ctx: any, contractor: any, payer: any, amount: bigint): Promise<void> {
+  const enc = await enc64(ctx, ctx.pool.address, contractor, amount);
+  await ctx.pool.write.requestAdvance(
+    [payer.account.address, enc.externalEuint64, enc.inputProof],
+    { account: contractor.account },
+  );
+}
+
+void describe('Finding 6: AdvancePool epoch flag and liquidity', async function () {
+  const connection = await connect();
+
+  void it('lentWithinDeposits is false and liquidity zero when gross lent passes deposits', async function () {
+    const ctx = await deployLo(connection);
+    await setupPaying(ctx);
+    await depositPool(ctx, ctx.lender, 1_000_000n);
+    await pay(ctx, ctx.payer, ctx.contractor, 600_000n);
+    // Gross 1,052,631 with a 5 percent fee nets exactly the 1,000,000
+    // liquidity. Gross outstanding then passes net deposits, which is
+    // all the renamed flag claims to measure.
+    await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 1_052_631n);
+    const info = await closeAndFinalizeEpoch(ctx);
+    assert.equal(info[1], true);
+    assert.equal(info[2], false);
+    assert.equal(info[3], 1_052_631n);
+    assert.equal(info[4], 1_000_000n);
+    assert.equal(info[5], 0n);
   });
 });

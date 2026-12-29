@@ -23,9 +23,13 @@ import {IPayrollRouterView} from "./interfaces/ILo.sol";
 /// Repayment waterfall: the router asks quoteRepay for the split, moves
 /// the tokens, then calls confirmRepay with what actually moved, so an
 /// underfunded payment cannot reduce outstanding without paying.
-/// Epoch close marks total outstanding and total deposited publicly
-/// decryptable. Finalize verifies the KMS proof in a second transaction
-/// and stores the plaintext totals and solvency flag. Individual
+/// Epoch close marks total outstanding, total deposited and liquidity
+/// publicly decryptable. Finalize verifies the KMS proof in a second
+/// transaction and stores the plaintext totals plus lentWithinDeposits,
+/// which measures only whether gross outstanding fits inside net
+/// deposits. It cannot detect a default: a payer who stops paying
+/// changes neither total. Liquidity is published alongside so pool
+/// utilisation, the cash actually available, is visible. Individual
 /// positions stay encrypted.
 /// Trust limit, stated plainly: an advance is only safe if the payer
 /// actually keeps paying through Lo.
@@ -51,11 +55,13 @@ contract AdvancePool is LoBase {
     struct Epoch {
         euint64 outstandingHandle;
         euint64 depositedHandle;
+        euint64 liquidityHandle;
         uint64 outstanding;
         uint64 deposited;
+        uint64 liquidity;
         bool closed;
         bool finalized;
-        bool solvent;
+        bool lentWithinDeposits;
     }
 
     mapping(uint256 => Epoch) private _epochs;
@@ -256,14 +262,17 @@ contract AdvancePool is LoBase {
         Epoch storage epoch = _epochs[epochId];
         epoch.outstandingHandle = _totalOutstanding;
         epoch.depositedHandle = _totalDeposited;
+        epoch.liquidityHandle = _liquidity;
         epoch.closed = true;
         FHE.makePubliclyDecryptable(epoch.outstandingHandle);
         FHE.makePubliclyDecryptable(epoch.depositedHandle);
+        FHE.makePubliclyDecryptable(epoch.liquidityHandle);
         emit EpochClosed(epochId);
     }
 
     /// @notice Second step of public decryption. Anyone may finalize with
-    /// a valid KMS proof over the two snapshot handles, in that order.
+    /// a valid KMS proof over the three snapshot handles, in that order:
+    /// outstanding, deposited, liquidity.
     function finalizeEpoch(uint256 epochId, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof)
         external
         nonReentrant
@@ -271,14 +280,17 @@ contract AdvancePool is LoBase {
         Epoch storage epoch = _epochs[epochId];
         if (!epoch.closed) revert EpochNotClosed();
         if (epoch.finalized) revert EpochAlreadyFinalized();
-        bytes32[] memory handles = new bytes32[](2);
+        bytes32[] memory handles = new bytes32[](3);
         handles[0] = euint64.unwrap(epoch.outstandingHandle);
         handles[1] = euint64.unwrap(epoch.depositedHandle);
+        handles[2] = euint64.unwrap(epoch.liquidityHandle);
         FHE.checkSignatures(handles, abiEncodedCleartexts, decryptionProof);
-        (uint64 outstandingClear, uint64 depositedClear) = abi.decode(abiEncodedCleartexts, (uint64, uint64));
+        (uint64 outstandingClear, uint64 depositedClear, uint64 liquidityClear) =
+            abi.decode(abiEncodedCleartexts, (uint64, uint64, uint64));
         epoch.outstanding = outstandingClear;
         epoch.deposited = depositedClear;
-        epoch.solvent = outstandingClear <= depositedClear;
+        epoch.liquidity = liquidityClear;
+        epoch.lentWithinDeposits = outstandingClear <= depositedClear;
         epoch.finalized = true;
         emit EpochFinalized(epochId);
     }
@@ -286,15 +298,33 @@ contract AdvancePool is LoBase {
     function epochInfo(uint256 epochId)
         external
         view
-        returns (bool closed, bool finalized, bool solvent, uint64 outstanding, uint64 deposited)
+        returns (
+            bool closed,
+            bool finalized,
+            bool lentWithinDeposits,
+            uint64 outstanding,
+            uint64 deposited,
+            uint64 liquidity
+        )
     {
         Epoch storage epoch = _epochs[epochId];
-        return (epoch.closed, epoch.finalized, epoch.solvent, epoch.outstanding, epoch.deposited);
+        return (
+            epoch.closed,
+            epoch.finalized,
+            epoch.lentWithinDeposits,
+            epoch.outstanding,
+            epoch.deposited,
+            epoch.liquidity
+        );
     }
 
-    function epochHandles(uint256 epochId) external view returns (euint64 outstanding, euint64 deposited) {
+    function epochHandles(uint256 epochId)
+        external
+        view
+        returns (euint64 outstanding, euint64 deposited, euint64 liquidity)
+    {
         Epoch storage epoch = _epochs[epochId];
-        return (epoch.outstandingHandle, epoch.depositedHandle);
+        return (epoch.outstandingHandle, epoch.depositedHandle, epoch.liquidityHandle);
     }
 
     function liquidityHandle() external view returns (euint64) {

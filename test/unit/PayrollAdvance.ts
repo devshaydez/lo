@@ -227,7 +227,7 @@ void describe('C5 AdvancePool', async function () {
     await expectDecryptFails(dec64(ctx, ctx.pool, position, ctx.stranger));
   });
 
-  void it('epoch close and finalize publish totals and solvency, positions stay encrypted', async function () {
+  void it('epoch close and finalize publish totals, liquidity and lentWithinDeposits, positions stay encrypted', async function () {
     const ctx = await deployLo(connection);
     await setupPaying(ctx);
     await depositPool(ctx, ctx.lender, 2_000_000n);
@@ -242,12 +242,16 @@ void describe('C5 AdvancePool', async function () {
     const handles = await ctx.pool.read.epochHandles([epochId]);
     const pubOut = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[0] });
     const pubDep = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[1] });
+    const pubLiq = await ctx.fhevm.helpers.decryptPublicUint64WithSignatures({ euint64: handles[2] });
     assert.equal(pubOut.clearValue, 400_000n);
     assert.equal(pubDep.clearValue, 2_000_000n);
-    // Finalize needs one proof over both handles in order. The mock helper
-    // signs per handle set through the client public decrypt path.
+    // Liquidity is deposits minus the 380k net advance, so utilisation
+    // is visible next to the lentWithinDeposits flag.
+    assert.equal(pubLiq.clearValue, 1_620_000n);
+    // Finalize needs one proof over all three handles in order. The mock
+    // helper signs per handle set through the client public decrypt path.
     const both = await ctx.fhevm.client.decryptPublicValuesWithSignatures({
-      encryptedValues: [handles[0], handles[1]],
+      encryptedValues: [handles[0], handles[1], handles[2]],
     }).catch(() => null);
     if (both) {
       await ctx.pool.write.finalizeEpoch(
@@ -260,6 +264,7 @@ void describe('C5 AdvancePool', async function () {
       assert.equal(info[2], true);
       assert.equal(info[3], 400_000n);
       assert.equal(info[4], 2_000_000n);
+      assert.equal(info[5], 1_620_000n);
     } else {
       throw new Error('multi-handle public decrypt with signatures unavailable in mock client');
     }
