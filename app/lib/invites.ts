@@ -38,6 +38,24 @@ export type OnChainStep = {
 export interface InviteStore {
   readonly label: string;
   put(invite: Invite): Promise<void>;
+  // Atomic conditional bind: move the invite with this token hash from
+  // pending to bound, recording the wallet and bind time, and return the
+  // bound invite. Returns null when no pending invite matches, because
+  // it is already bound, revoked, expired or unknown. This transition
+  // must be atomic in the store itself (one conditional update in
+  // Postgres, check-and-set with no await in between in process), so
+  // two server instances binding one token cannot both succeed. The
+  // caller must not rely on any in-process lock for this.
+  bindIfPending(
+    tokenHash: string,
+    walletAddress: string,
+    boundAt: number,
+  ): Promise<Invite | null>;
+  // Atomic conditional expire: move a still-pending invite to expired
+  // and return it, or return null when it is no longer pending. Same
+  // guard shape as bindIfPending, so an expiry write on one instance
+  // can never overwrite a bind that landed on another instance.
+  expireIfPending(tokenHash: string): Promise<Invite | null>;
   getByTokenHash(tokenHash: string): Promise<Invite | null>;
   getById(id: string): Promise<Invite | null>;
   // Most recent invite for an email, any status. Lookup callers must
@@ -51,6 +69,32 @@ export class MemoryInviteStore implements InviteStore {
   private map = new Map<string, Invite>();
   async put(invite: Invite): Promise<void> {
     this.map.set(invite.id, { ...invite });
+  }
+  async bindIfPending(
+    tokenHash: string,
+    walletAddress: string,
+    boundAt: number,
+  ): Promise<Invite | null> {
+    // No await between the status check and the set, so this runs to
+    // completion before any other bind in this process can interleave.
+    for (const invite of this.map.values()) {
+      if (!safeEqualHex(invite.tokenHash, tokenHash)) continue;
+      if (invite.status !== "pending") return null;
+      invite.status = "bound";
+      invite.boundWallet = walletAddress;
+      invite.boundAt = boundAt;
+      return { ...invite };
+    }
+    return null;
+  }
+  async expireIfPending(tokenHash: string): Promise<Invite | null> {
+    for (const invite of this.map.values()) {
+      if (!safeEqualHex(invite.tokenHash, tokenHash)) continue;
+      if (invite.status !== "pending") return null;
+      invite.status = "expired";
+      return { ...invite };
+    }
+    return null;
   }
   async getByTokenHash(tokenHash: string): Promise<Invite | null> {
     for (const invite of this.map.values()) {
@@ -99,6 +143,32 @@ export class FileInviteStore implements InviteStore {
     const all = this.readAll().filter((i) => i.id !== invite.id);
     all.push(invite);
     this.writeAll(all);
+  }
+  async bindIfPending(
+    tokenHash: string,
+    walletAddress: string,
+    boundAt: number,
+  ): Promise<Invite | null> {
+    // Synchronous read-modify-write with no await in between, so binds
+    // in this process cannot interleave. This dev store is single
+    // server only; it does not guard against a second process sharing
+    // the file. Postgres is the multi-instance store.
+    const all = this.readAll();
+    const invite = all.find((i) => safeEqualHex(i.tokenHash, tokenHash));
+    if (!invite || invite.status !== "pending") return null;
+    invite.status = "bound";
+    invite.boundWallet = walletAddress;
+    invite.boundAt = boundAt;
+    this.writeAll(all);
+    return { ...invite };
+  }
+  async expireIfPending(tokenHash: string): Promise<Invite | null> {
+    const all = this.readAll();
+    const invite = all.find((i) => safeEqualHex(i.tokenHash, tokenHash));
+    if (!invite || invite.status !== "pending") return null;
+    invite.status = "expired";
+    this.writeAll(all);
+    return { ...invite };
   }
   async getByTokenHash(tokenHash: string): Promise<Invite | null> {
     return this.readAll().find((i) => safeEqualHex(i.tokenHash, tokenHash)) ?? null;
@@ -226,24 +296,16 @@ export async function createInvite(
   return { invite, token, magicLinkPath: `/invite?token=${encodeURIComponent(token)}` };
 }
 
-// In-process bind lock: concurrent binds of one token in this server
-// instance serialise, so the one-time check cannot race. The Postgres
-// store also guards the status transition in its update. The email
-// checked here must come from a verified Privy server session, never
-// from the request body; the bind route enforces that and rejects a
-// client supplied email that disagrees.
-let bindQueue: Promise<unknown> = Promise.resolve();
-
+// One-time bind. The checks below read the invite first for plain
+// error messages, but they are not the guard: two instances can both
+// pass them for one token. The guard is the store's atomic conditional
+// bind (bindIfPending), which only moves a still-pending invite to
+// bound; the loser gets null and the already-used error. No in-process
+// lock is needed or relied on. The email checked here must come from a
+// verified Privy server session, never from the request body; the bind
+// route enforces that and rejects a client supplied email that
+// disagrees.
 export async function bindInvite(
-  store: InviteStore,
-  input: { token: string; email: string; walletAddress: string; nowSeconds?: number },
-): Promise<{ invite: Invite; onChainStep: OnChainStep }> {
-  const run = bindQueue.then(() => bindInviteLocked(store, input));
-  bindQueue = run.catch(() => undefined);
-  return run;
-}
-
-async function bindInviteLocked(
   store: InviteStore,
   input: { token: string; email: string; walletAddress: string; nowSeconds?: number },
 ): Promise<{ invite: Invite; onChainStep: OnChainStep }> {
@@ -252,23 +314,25 @@ async function bindInviteLocked(
   if (!ADDRESS_RE.test(input.walletAddress ?? "")) {
     throw new Error("A valid embedded wallet address is required to bind.");
   }
-  const invite = await store.getByTokenHash(hashToken(String(input.token ?? "")));
+  const tokenHash = hashToken(String(input.token ?? ""));
+  const invite = await store.getByTokenHash(tokenHash);
   if (!invite) throw new Error("Invite token not recognised.");
   if (invite.status === "bound") throw new Error("Invite token already used. Tokens are one time.");
   if (invite.status === "revoked") throw new Error("Invite was revoked.");
   if (now >= invite.expiresAt) {
-    invite.status = "expired";
-    await store.put(invite);
+    // Conditional expire, so this write cannot overwrite a bind that
+    // landed on another instance after the read above.
+    await store.expireIfPending(tokenHash);
     throw new Error("Invite token expired.");
   }
   if (invite.email !== email) {
     throw new Error("Signed in email does not match the invited email.");
   }
-  invite.status = "bound";
-  invite.boundWallet = input.walletAddress;
-  invite.boundAt = now;
-  await store.put(invite);
-  return { invite, onChainStep: onChainStepFor(invite) };
+  const bound = await store.bindIfPending(tokenHash, input.walletAddress, now);
+  if (!bound) {
+    throw new Error("Invite token already used. Tokens are one time.");
+  }
+  return { invite: bound, onChainStep: onChainStepFor(bound) };
 }
 
 export function publicInviteView(invite: Invite): Omit<Invite, "tokenHash"> {

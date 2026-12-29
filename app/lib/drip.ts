@@ -6,7 +6,11 @@
 // - recipient balance read over RPC; an account that already holds tBNB
 //   is refused, because the drip exists to start an empty account
 // - durable rate limits per address and globally
-// The send is awaited to a receipt and its status asserted.
+// The send is awaited to a receipt and its status asserted. Balance
+// check, rate limits and the send run one at a time through a queue in
+// this process, so concurrent drips from the one faucet key cannot
+// collide on nonce, and a second drip to the same address re-reads the
+// balance only after the first drip has landed.
 import { parseEther } from "viem";
 import type { PrivySession } from "./privy-server";
 import { RATE_LIMITS, rateLimit } from "./server";
@@ -60,6 +64,37 @@ export async function runDrip(args: {
         "The drip only funds the wallet from your verified sign-in session. No testnet transaction was sent.",
     };
   }
+  // Cheap pure guards above stay outside the queue so a refused drip
+  // never waits behind a send. Everything from the balance read to the
+  // receipt is queued: the balance check must be inside, or two
+  // concurrent drips to one empty address would both read zero and
+  // both send. The rate limits are inside too, so a duplicate drip
+  // refused by the balance check does not consume a rate limit slot.
+  return enqueueDrip(() => runDripQueued({ env, address, stores, deps }));
+}
+
+// Serialises drips in this process in arrival order. One faucet key
+// means one nonce sequence; overlapping sends can fetch the same nonce
+// and one of them fails or replaces the other. A failed drip must not
+// poison the queue, so the chain continues past a rejection. This
+// queue is per process: it assumes one server instance holds the
+// faucet key. Running a second instance with the same key would need
+// nonce coordination in the store instead.
+let dripQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueDrip(task: () => Promise<DripResult>): Promise<DripResult> {
+  const run = dripQueue.then(task);
+  dripQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function runDripQueued(args: {
+  env: Record<string, string | undefined>;
+  address: string;
+  stores: ServerStores;
+  deps: DripDeps;
+}): Promise<DripResult> {
+  const { env, address, stores, deps } = args;
   let balance: bigint;
   try {
     balance = await deps.getBalance(address);

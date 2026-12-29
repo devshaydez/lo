@@ -90,6 +90,39 @@ export class PostgresInviteStore implements InviteStore {
     );
   }
 
+  async bindIfPending(
+    tokenHash: string,
+    walletAddress: string,
+    boundAt: number,
+  ): Promise<Invite | null> {
+    // One conditional update: the status = 'pending' predicate is the
+    // guard, so concurrent binds of one token on different instances
+    // cannot both succeed. Exactly one update matches the pending row
+    // and returns it; every other bind matches no row and returns
+    // null. An unconditional upsert here would let the last writer
+    // win and silently rebind the invite to another wallet.
+    const { rows } = await this.query(
+      `update lo_invites set status = 'bound', bound_wallet = $2, bound_at = $3
+       where token_hash = $1 and status = 'pending'
+       returning ${INVITE_COLUMNS}`,
+      [tokenHash, walletAddress, boundAt],
+    );
+    return rows.length ? rowToInvite(rows[0]) : null;
+  }
+
+  async expireIfPending(tokenHash: string): Promise<Invite | null> {
+    // Same conditional shape as bindIfPending: only a still-pending
+    // row moves to expired, so an expiry write can never overwrite a
+    // bind that landed on another instance.
+    const { rows } = await this.query(
+      `update lo_invites set status = 'expired'
+       where token_hash = $1 and status = 'pending'
+       returning ${INVITE_COLUMNS}`,
+      [tokenHash],
+    );
+    return rows.length ? rowToInvite(rows[0]) : null;
+  }
+
   async getByTokenHash(tokenHash: string): Promise<Invite | null> {
     const { rows } = await this.query(
       `select ${INVITE_COLUMNS} from lo_invites where token_hash = $1`,

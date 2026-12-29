@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   MemoryInviteStore,
+  bindInvite,
   createInvite,
+  hashToken,
   lookupBoundWallet,
 } from "../lib/invites";
 import {
@@ -86,6 +88,78 @@ describe("postgres invite and rate limit stores", () => {
     await store.put(found!);
     expect(calls[1].text).toContain("insert into lo_invites");
     expect(calls[1].params).toContain(WALLET);
+  });
+
+  it("conditional bind is one update guarded on pending, returning the row", async () => {
+    const calls: Array<{ text: string; params?: unknown[] }> = [];
+    const tokenHash = "ab".repeat(32);
+    const boundRow = {
+      id: "abc",
+      email: "a@example.com",
+      role: "contractor",
+      invited_by: "payer@example.com",
+      token_hash: tokenHash,
+      created_at: 1000,
+      expires_at: 2000,
+      accountant_expiry: null,
+      status: "bound",
+      bound_wallet: WALLET,
+      bound_at: 1500,
+    };
+    let updateMatches = true;
+    const query: QueryFn = async (text, params) => {
+      calls.push({ text, params });
+      return { rows: updateMatches ? [boundRow] : [] };
+    };
+    const store = new PostgresInviteStore(query);
+    const bound = await store.bindIfPending(tokenHash, WALLET, 1500);
+    expect(bound?.status).toBe("bound");
+    expect(bound?.boundWallet).toBe(WALLET);
+    expect(bound?.boundAt).toBe(1500);
+    expect(calls).toHaveLength(1);
+    const sql = calls[0].text.replace(/\s+/g, " ");
+    expect(sql).toContain("update lo_invites");
+    expect(sql).toContain("status = 'bound'");
+    expect(sql).toContain("bound_wallet = $2");
+    expect(sql).toContain("bound_at = $3");
+    expect(sql).toContain("where token_hash = $1 and status = 'pending'");
+    expect(sql).toContain("returning");
+    expect(calls[0].params).toEqual([tokenHash, WALLET, 1500]);
+    // Zero rows back means another bind won the pending row first, or
+    // the invite is not pending. The bind fails, nothing is rebound.
+    updateMatches = false;
+    expect(await store.bindIfPending(tokenHash, WALLET, 1501)).toBeNull();
+  });
+
+  it("bindInvite fails as already used when the conditional bind matches no row", async () => {
+    // The read sees a pending invite, so every caller check passes,
+    // but the conditional update matches no row: a bind on another
+    // instance won between the read and the update.
+    const pendingRow = {
+      id: "abc",
+      email: "a@example.com",
+      role: "contractor",
+      invited_by: "payer@example.com",
+      token_hash: hashToken("raw-token"),
+      created_at: 1000,
+      expires_at: 2000,
+      accountant_expiry: null,
+      status: "pending",
+      bound_wallet: null,
+      bound_at: null,
+    };
+    const query: QueryFn = async (text) => ({
+      rows: text.startsWith("select") ? [pendingRow] : [],
+    });
+    const store = new PostgresInviteStore(query);
+    await expect(
+      bindInvite(store, {
+        token: "raw-token",
+        email: "a@example.com",
+        walletAddress: WALLET,
+        nowSeconds: 1500,
+      }),
+    ).rejects.toThrow("already used");
   });
 
   it("rate limit upsert count decides, per bucket and window", async () => {
@@ -323,6 +397,91 @@ describe("drip guards", () => {
       },
     });
     expect(result).toEqual({ ok: true, hash: "0x" + "b".repeat(64) });
+  });
+
+  it("serialises concurrent drips so sends never overlap on the faucet key", async () => {
+    const wallets = [
+      "0x1111111111111111111111111111111111111111",
+      "0x2222222222222222222222222222222222222222",
+      "0x3333333333333333333333333333333333333333",
+    ];
+    const multiSession = { ...session, walletAddresses: wallets };
+    const sharedStores = stores();
+    let activeSends = 0;
+    let maxActiveSends = 0;
+    const sendOrder: string[] = [];
+    const deps = {
+      getBalance: async () => 0n,
+      sendDrip: async (address: string) => {
+        activeSends += 1;
+        maxActiveSends = Math.max(maxActiveSends, activeSends);
+        sendOrder.push(address);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        activeSends -= 1;
+        return "0x" + address[2].repeat(64);
+      },
+      waitReceipt: async () => ({ status: "success" as const }),
+    };
+    const results = await Promise.all(
+      wallets.map((address) =>
+        runDrip({ env, session: multiSession, address, stores: sharedStores, deps }),
+      ),
+    );
+    expect(maxActiveSends).toBe(1);
+    expect(sendOrder).toEqual(wallets);
+    expect(results.every((r) => r.ok)).toBe(true);
+    const hashes = results.map((r) => (r.ok ? r.hash : ""));
+    expect(new Set(hashes).size).toBe(wallets.length);
+  });
+
+  it("a failing send does not block the next drip in the queue", async () => {
+    const wallets = [WALLET, "0x2222222222222222222222222222222222222222"];
+    const multiSession = { ...session, walletAddresses: wallets };
+    const sharedStores = stores();
+    const deps = {
+      getBalance: async () => 0n,
+      sendDrip: async (address: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (address === WALLET) throw new Error("nonce too low");
+        return "0x" + "c".repeat(64);
+      },
+      waitReceipt: async () => ({ status: "success" as const }),
+    };
+    const [failed, next] = await Promise.all(
+      wallets.map((address) =>
+        runDrip({ env, session: multiSession, address, stores: sharedStores, deps }),
+      ),
+    );
+    expect(failed).toMatchObject({ ok: false, status: 502 });
+    expect(next).toEqual({ ok: true, hash: "0x" + "c".repeat(64) });
+  });
+
+  it("concurrent drips to one empty address send only once", async () => {
+    const sharedStores = stores();
+    let balance = 0n;
+    let sends = 0;
+    const deps = {
+      getBalance: async () => balance,
+      sendDrip: async () => {
+        sends += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        balance = 5_000_000_000_000_000n;
+        return "0x" + "d".repeat(64);
+      },
+      waitReceipt: async () => ({ status: "success" as const }),
+    };
+    // The balance check runs inside the queue, so the second drip
+    // re-reads the balance after the first has landed and is refused
+    // instead of double dripping the same address.
+    const results = await Promise.all([
+      runDrip({ env, session, address: WALLET, stores: sharedStores, deps }),
+      runDrip({ env, session, address: WALLET, stores: sharedStores, deps }),
+    ]);
+    expect(sends).toBe(1);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok)).toEqual([
+      expect.objectContaining({ ok: false, status: 409 }),
+    ]);
   });
 });
 
