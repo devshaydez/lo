@@ -20,10 +20,11 @@ export function publicClient(rpcUrl?: string | null): PublicClient {
 }
 
 async function fhevmClient(rpcUrl?: string | null) {
-  const [{ createFhevmClient }, { bscTestnet }] = await Promise.all([
-    import("@fhevm/sdk/viem"),
-    import("@fhevm/sdk/chains"),
-  ]);
+  const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet }] =
+    await Promise.all([import("@fhevm/sdk/viem"), import("@fhevm/sdk/chains")]);
+  // The SDK refuses to build a client until runtime config is set once.
+  // Empty config everywhere: a second differing call throws.
+  if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
   return createFhevmClient({
     publicClient: publicClient(rpcUrl),
     chain: bscTestnet,

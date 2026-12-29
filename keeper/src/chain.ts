@@ -192,10 +192,11 @@ export class ViemChainClient implements ChainClient {
   async publicDecrypt(handles: string[]): Promise<PublicDecryption | null> {
     if (this.config.chainId !== 97) return null;
     try {
-      const [{ createFhevmClient }, { bscTestnet: fhevmBscTestnet }] = await Promise.all([
-        import("@fhevm/sdk/viem"),
-        import("@fhevm/sdk/chains"),
-      ]);
+      const [
+        { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig },
+        { bscTestnet: fhevmBscTestnet },
+      ] = await Promise.all([import("@fhevm/sdk/viem"), import("@fhevm/sdk/chains")]);
+      if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
       const client: any = createFhevmClient({
         publicClient: this.publicClient,
         chain: fhevmBscTestnet,

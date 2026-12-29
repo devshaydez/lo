@@ -439,10 +439,9 @@ async function main(): Promise<void> {
       });
       return { externalEuint64: enc.externalEuint64, inputProof: enc.inputProof };
     }
-    const [{ createFhevmClient }, { bscTestnet }] = await Promise.all([
-      import('@fhevm/sdk/viem'),
-      import('@fhevm/sdk/chains'),
-    ]);
+    const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet }] =
+      await Promise.all([import('@fhevm/sdk/viem'), import('@fhevm/sdk/chains')]);
+    if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
     const client: any = createFhevmClient({
       publicClient: createPublicClient({
         chain: viemBscTestnet,

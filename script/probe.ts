@@ -232,10 +232,9 @@ async function main(): Promise<void> {
 
   // SDK client exactly as app/lib/fhe.ts builds it.
   async function fhevmClient(): Promise<any> {
-    const [{ createFhevmClient }, { bscTestnet }] = await Promise.all([
-      import('@fhevm/sdk/viem'),
-      import('@fhevm/sdk/chains'),
-    ]);
+    const [{ createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig }, { bscTestnet }] =
+      await Promise.all([import('@fhevm/sdk/viem'), import('@fhevm/sdk/chains')]);
+    if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({});
     return createFhevmClient({
       publicClient: createPublicClient({
         chain: viemBscTestnet,
