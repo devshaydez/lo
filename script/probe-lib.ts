@@ -45,6 +45,14 @@ export const PROBE_STEPS: ProbeStep[] = [
       'to the calling operator and the Lo contracts need a redesign before deployment.',
   },
   {
+    id: 'fhe-muldiv',
+    title: 'FHE.mulDiv in the AdvancePool fee settlement shape',
+    nextStepOnFailure:
+      'Check the LoProbe.mulDivProbe call shape: encrypted position input, plaintext chunk, divisor 1e12 hardcoded in the contract. ' +
+      'If the recorded loProbe address in the probe record predates mulDivProbe, remove that recorded address so a fresh LoProbe deploys, then rerun. ' +
+      'Do not deploy AdvancePool until mulDiv runs and user decrypts to the expected value, because lender fee settlement depends on it.',
+  },
+  {
     id: 'operator-expiry-boundary',
     title: 'Operator expiry boundary second',
     nextStepOnFailure:
@@ -65,6 +73,20 @@ export const PROBE_STEPS: ProbeStep[] = [
       'Delegate and revoke need separate blocks for the same tuple.',
   },
 ];
+
+// Values for the fhe-muldiv step, mirroring a real AdvancePool epoch:
+// a 2,000,000 position and a fee index chunk of 10,000,000,000 against
+// the 1e12 scale, which is the increment 20,000 of epoch fees on
+// 2,000,000 of deposits would produce. The expected result is exact
+// and nonzero, so a wrong divisor, a clamped result or a zero handle
+// cannot pass by accident.
+export const PROBE_MULDIV_POSITION = 2_000_000n;
+export const PROBE_MULDIV_CHUNK = 10_000_000_000n;
+export const PROBE_MULDIV_DIVISOR = 1_000_000_000_000n;
+
+export function probeMulDivExpected(): bigint {
+  return (PROBE_MULDIV_POSITION * PROBE_MULDIV_CHUNK) / PROBE_MULDIV_DIVISOR;
+}
 
 export interface ProbeStepResult {
   status: 'pending' | 'passed' | 'failed' | 'inconclusive';

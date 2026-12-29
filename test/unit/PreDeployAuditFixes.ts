@@ -279,30 +279,46 @@ void describe('Pro-rata fee shares for AdvancePool lenders', async function () {
     assert.equal(await feeReserve(ctx), 0n);
   });
 
-  void it('position changes wait while a closed epoch is unfinalized, epochs finalize in order', async function () {
+  void it('only deposit and the next close wait while a closed epoch is unfinalized, withdraw and claim stay open', async function () {
     const ctx = await deployLo(connection);
     await setupPaying(ctx);
     await depositPool(ctx, ctx.lender, 2_000_000n);
     await pay(ctx, ctx.payer, ctx.contractor, 500_000n);
     await requestPoolAdvance(ctx, ctx.contractor, ctx.payer, 400_000n);
     const first = await closeEpochOnly(ctx);
-    const second = await closeEpochOnly(ctx);
-    await assert.rejects(finalizeEpochById(ctx, second));
+    // A second close cannot pile up while the first epoch is waiting.
+    await assert.rejects(closeEpochOnly(ctx));
+    // Deposit is blocked in the window, so no new position can settle
+    // against an epoch snapshot taken without it.
     const encDeposit = await enc64(ctx, ctx.pool.address, ctx.accountant, 100_000n);
     await assert.rejects(ctx.pool.write.deposit(
       [encDeposit.externalEuint64, encDeposit.inputProof], { account: ctx.accountant.account },
     ));
-    const encWithdraw = await enc64(ctx, ctx.pool.address, ctx.lender, 100_000n);
-    await assert.rejects(ctx.pool.write.withdraw(
-      [encWithdraw.externalEuint64, encWithdraw.inputProof], { account: ctx.lender.account },
-    ));
-    await assert.rejects(claimFees(ctx, ctx.lender));
-    await finalizeEpochById(ctx, first);
-    // Still one closed epoch waiting, so position changes still wait.
-    await assert.rejects(claimFees(ctx, ctx.lender));
-    await finalizeEpochById(ctx, second);
+    // Claim stays open but pays nothing yet: settlement credits
+    // finalized epochs only and this epoch has not finalized.
     await claimFees(ctx, ctx.lender);
-    assert.equal(await balanceOf(ctx, ctx.lender), 20_000n);
+    assert.equal(await balanceOf(ctx, ctx.lender), 0n);
+    // Withdraw stays open too. Withdrawing 100,000 in the window
+    // forfeits the pending epoch share on that part.
+    const encWithdraw = await enc64(ctx, ctx.pool.address, ctx.lender, 100_000n);
+    await ctx.pool.write.withdraw(
+      [encWithdraw.externalEuint64, encWithdraw.inputProof], { account: ctx.lender.account },
+    );
+    assert.equal(await balanceOf(ctx, ctx.lender), 100_000n);
+    await finalizeEpochById(ctx, first);
+    // Remaining position 1,900,000 earns 19,000 of the 20,000 epoch
+    // fees. The forfeited 1,000 stays in the fee reserve as dust.
+    await claimFees(ctx, ctx.lender);
+    assert.equal(await balanceOf(ctx, ctx.lender), 119_000n);
+    assert.equal(await feeReserve(ctx), 1_000n);
+    // Deposit and the next close work again after finalization, and a
+    // later epoch with no new fees pays nobody again.
+    await depositPool(ctx, ctx.accountant, 100_000n);
+    await closeAndFinalizeEpoch(ctx);
+    await claimFees(ctx, ctx.lender);
+    await claimFees(ctx, ctx.accountant);
+    assert.equal(await balanceOf(ctx, ctx.lender), 119_000n);
+    assert.equal(await balanceOf(ctx, ctx.accountant), 0n);
   });
 
   void it('record position at epoch close governs that epoch fees', async function () {

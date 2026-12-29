@@ -29,16 +29,28 @@ import {IPayrollRouterView} from "./interfaces/ILo.sol";
 /// advances. Amounts, positions and pending fees stay encrypted; only
 /// epoch aggregate totals and the index are plaintext, which epoch
 /// publication already reveals. The position held at epoch close is the
-/// record position for that epoch fees: depositing during an epoch
-/// shares that epoch, withdrawing during an epoch forfeits the
-/// unfinalized epoch share to remaining lenders, and settled pending
-/// fees are preserved either way. Depositing after an epoch is
-/// finalized cannot claim that epoch. Deposit, withdraw and claim
-/// revert while a closed epoch is unfinalized, so no position can
-/// change between the close snapshot and the index update; finalize is
-/// permissionless. Claims pay the smaller of pending fees, fee reserve
-/// and liquidity, so a claim while fee cash is lent out pays partly and
-/// the rest stays pending for a later claim. Floored index and
+/// record position for that epoch fees: depositing during an epoch,
+/// even just before close, shares that epoch, withdrawing before close
+/// forfeits the unfinalized epoch share to remaining lenders, and
+/// settled pending fees are preserved either way. Depositing after an
+/// epoch is finalized cannot claim that epoch. Only deposit reverts
+/// while a closed epoch is unfinalized: a new position created between
+/// the close snapshot and the index update would settle against an
+/// increment computed without it, so blocking deposit in that window is
+/// the bound on fee share sniping after close. Withdraw and claim stay
+/// open in the window, so a stalled finalization cannot freeze lender
+/// principal or already finalized fees. Both settle first, and because
+/// the index only moves at finalize, settlement in the window credits
+/// finalized epochs only. Withdrawing in the window therefore forfeits
+/// the unfinalized epoch share on the withdrawn part: the increment is
+/// still divided by deposits at close, the later settlement base is
+/// smaller, total entitlements never pass epoch fees, and the forfeited
+/// share stays in the fee reserve as dust. Finalize is permissionless,
+/// and closeEpoch reverts while a closed epoch is still unfinalized, so
+/// at most one epoch is ever waiting. Claims pay the smaller of
+/// pending fees, fee reserve and liquidity, so a claim while fee cash
+/// is lent out pays partly and the rest stays pending for a later
+/// claim. Floored index and
 /// settlement math means total entitlements never pass epoch fees and
 /// rounding dust stays in the fee reserve.
 /// Repayment waterfall: the router asks quoteRepay for the split, moves
@@ -178,6 +190,9 @@ contract AdvancePool is LoBase {
         emit CeilingSet(msg.sender);
     }
 
+    /// @notice Deposit principal. This is the only lender action blocked
+    /// while a closed epoch is unfinalized, because a position created
+    /// after the close snapshot must not settle against that epoch.
     function deposit(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
         _requireNoEpochFinalizationPending();
         // Settle on the old position first, so a new deposit earns only
@@ -198,8 +213,12 @@ contract AdvancePool is LoBase {
 
     /// @notice Withdraw principal, clamped to the lender position and to
     /// pool liquidity. Money lent out cannot be withdrawn until repaid.
+    /// Open while a closed epoch is unfinalized, so a stalled
+    /// finalization cannot freeze principal. Settlement first credits
+    /// finalized epochs only, because the fee index has not moved for
+    /// the pending epoch yet, so withdrawing in that window forfeits
+    /// the pending epoch share on the withdrawn part.
     function withdraw(externalEuint64 amountInput, bytes calldata inputProof) external nonReentrant {
-        _requireNoEpochFinalizationPending();
         // Settle on the full position first. Settled pending fees stay
         // claimable after a full principal withdraw, exactly once.
         _settleFees(msg.sender);
@@ -222,8 +241,10 @@ contract AdvancePool is LoBase {
     /// pending fees, fee reserve and liquidity, all encrypted, with the
     /// same event whether the claim pays in full, partly or zero. Any
     /// unpaid remainder stays pending. Principal position is untouched.
+    /// Open while a closed epoch is unfinalized: settlement credits
+    /// finalized epochs only, so a claim in that window pays fees that
+    /// were already finalized and cannot touch the pending epoch.
     function claimFees() external nonReentrant {
-        _requireNoEpochFinalizationPending();
         _settleFees(msg.sender);
         euint64 pending = _ensure64(_pendingFees[msg.sender]);
         euint64 granted = _min64(pending, _min64(_feeReserve, _liquidity));
@@ -351,8 +372,17 @@ contract AdvancePool is LoBase {
         emit RepaymentConfirmed(payer, contractor);
     }
 
+    /// @notice Close the current epoch and mark its totals publicly
+    /// decryptable. Reverts while a previously closed epoch is still
+    /// unfinalized, so closes cannot be spammed ahead of finalization
+    /// and at most one epoch is ever waiting. The keeper closes and
+    /// then finalizes in the same pass when decryption is ready, and
+    /// finalize is permissionless, so the guard only bites when
+    /// finalization has genuinely stalled, which is exactly when
+    /// another close must not pile up.
     function closeEpoch() external nonReentrant returns (uint256 epochId) {
         if (msg.sender != owner && msg.sender != keeper) revert NotKeeperOrOwner();
+        _requireNoEpochFinalizationPending();
         epochId = currentEpoch++;
         Epoch storage epoch = _epochs[epochId];
         epoch.outstandingHandle = _totalOutstanding;
@@ -372,7 +402,9 @@ contract AdvancePool is LoBase {
     /// outstanding, deposited, liquidity, cumulative accrued fees.
     /// Epochs finalize in close order, because the fee index increment
     /// is the fee delta since the previous finalized epoch. Finalizing
-    /// also moves the fee index, so lender position changes wait for it.
+    /// also moves the fee index. Until it runs, deposit and the next
+    /// close wait, while withdraw and claim settle against finalized
+    /// epochs only.
     function finalizeEpoch(uint256 epochId, bytes calldata abiEncodedCleartexts, bytes calldata decryptionProof)
         external
         nonReentrant

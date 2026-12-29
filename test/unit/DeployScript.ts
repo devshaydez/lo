@@ -27,7 +27,11 @@ import {
   validateResumeParameters,
 } from '../../script/deploy-lib.ts';
 import {
+  PROBE_MULDIV_CHUNK,
+  PROBE_MULDIV_DIVISOR,
+  PROBE_MULDIV_POSITION,
   PROBE_STEPS,
+  probeMulDivExpected,
   emptyProbeRecord,
   evaluateExpiryBoundary,
   nextProbeStep,
@@ -260,6 +264,7 @@ void describe('probe script logic (audit finding 3)', function () {
         'drip',
         'encrypt-values-accepted',
         'operator-handle-usable',
+        'fhe-muldiv',
         'operator-expiry-boundary',
         'user-decrypt',
         'delegate-and-revoke',
@@ -283,6 +288,15 @@ void describe('probe script logic (audit finding 3)', function () {
       () => recordProbeStep(record, 'nope', { status: 'passed', detail: 'x' }),
       /Unknown probe step/,
     );
+  });
+
+  void it('mulDiv probe values give an exact nonzero expected result', function () {
+    // Position 2,000,000 times chunk 10,000,000,000 over divisor 1e12
+    // is exactly 20,000, with no remainder, so the staged probe step
+    // cannot pass on a floored or zero result by accident.
+    assert.equal((PROBE_MULDIV_POSITION * PROBE_MULDIV_CHUNK) % PROBE_MULDIV_DIVISOR, 0n);
+    assert.equal(probeMulDivExpected(), 20_000n);
+    assert.equal(PROBE_MULDIV_DIVISOR, 1_000_000_000_000n);
   });
 
   void it('expiry boundary only passes on the exact second', function () {

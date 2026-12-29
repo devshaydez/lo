@@ -18,9 +18,12 @@
 //   3. @fhevm/sdk encryptValues input accepted by LoProbe.add
 //   4. LoOperatorProbe, as operator, calls confidentialTransferFrom on
 //      cUSDCMock and FHE.adds the returned handle
-//   5. Operator expiry boundary second, read at the exact second
-//   6. User decrypt of the probe handles back to the amounts sent
-//   7. AuditorAccess delegate, read back, revoke, read back
+//   5. FHE.mulDiv in the AdvancePool fee settlement shape, encrypted
+//      position times plaintext chunk over divisor 1e12, user
+//      decrypted and compared with the expected value
+//   6. Operator expiry boundary second, read at the exact second
+//   7. User decrypt of the probe totals back to the amounts sent
+//   8. AuditorAccess delegate, read back, revoke, read back
 //
 // Local dry run:  npx hardhat run script/probe.ts
 // Future testnet: LO_ALLOW_TESTNET_PROBE=shay-approved npx hardhat run script/probe.ts --network bscTestnet
@@ -36,7 +39,11 @@ import {
   requireApproval,
 } from './deploy-lib.ts';
 import {
+  PROBE_MULDIV_CHUNK,
+  PROBE_MULDIV_DIVISOR,
+  PROBE_MULDIV_POSITION,
   PROBE_STEPS,
+  probeMulDivExpected,
   emptyProbeRecord,
   evaluateExpiryBoundary,
   nextProbeStep,
@@ -60,6 +67,8 @@ const TOKEN_ABI = [
 const LO_PROBE_ABI = [
   { type: 'function', name: 'add', stateMutability: 'nonpayable', inputs: [{ name: 'input', type: 'bytes32' }, { name: 'inputProof', type: 'bytes' }], outputs: [] },
   { type: 'function', name: 'total', stateMutability: 'view', inputs: [], outputs: [{ name: '', type: 'bytes32' }] },
+  { type: 'function', name: 'mulDivProbe', stateMutability: 'nonpayable', inputs: [{ name: 'positionInput', type: 'bytes32' }, { name: 'inputProof', type: 'bytes' }, { name: 'chunk', type: 'uint64' }], outputs: [] },
+  { type: 'function', name: 'mulDivResultHandle', stateMutability: 'view', inputs: [], outputs: [{ name: '', type: 'bytes32' }] },
 ] as const;
 
 const OPERATOR_PROBE_ABI = [
@@ -379,7 +388,63 @@ async function main(): Promise<void> {
     );
   }
 
-  // 5. Operator expiry boundary second. Set a short expiry, then read
+  // 5. FHE.mulDiv in the AdvancePool fee settlement shape. Encrypt the
+  // position, run mulDivProbe with the plaintext chunk and the divisor
+  // 1e12 hardcoded in LoProbe, then user decrypt the stored result
+  // handle and compare with the expected value computed here. This
+  // step does its own decrypt check; the user-decrypt step below still
+  // covers both probe totals.
+  if (!alreadyPassed('fhe-muldiv')) {
+    try {
+      const expected = probeMulDivExpected();
+      if (expected === 0n || (PROBE_MULDIV_POSITION * PROBE_MULDIV_CHUNK) % PROBE_MULDIV_DIVISOR !== 0n) {
+        fail('fhe-muldiv', 'Probe mulDiv values do not give an exact nonzero expected result. Fix script/probe-lib.ts values.');
+      }
+      const enc = await encryptFor(loProbe, PROBE_MULDIV_POSITION);
+      const { request } = await pc.simulateContract({
+        address: loProbe,
+        abi: LO_PROBE_ABI,
+        functionName: 'mulDivProbe',
+        args: [enc.externalEuint64, enc.inputProof, PROBE_MULDIV_CHUNK],
+        account: holderAddress,
+      });
+      const hash = await send('probe:muldiv', request);
+      const resultHandle = await pc.readContract({
+        address: loProbe, abi: LO_PROBE_ABI, functionName: 'mulDivResultHandle',
+      });
+      if (!resultHandle || resultHandle === ZERO_HANDLE) {
+        fail('fhe-muldiv', 'LoProbe mulDiv result handle is still the zero handle after mulDivProbe.');
+      }
+      const [decrypted] = await userDecrypt(loProbe, [String(resultHandle)]);
+      if (BigInt(String(decrypted)) !== expected) {
+        fail(
+          'fhe-muldiv',
+          `mulDiv result decrypted to ${String(decrypted)}, expected ${expected} ` +
+            `from position ${PROBE_MULDIV_POSITION} times chunk ${PROBE_MULDIV_CHUNK} over divisor ${PROBE_MULDIV_DIVISOR}.`,
+        );
+      }
+      pass(
+        'fhe-muldiv',
+        'FHE.mulDiv with encrypted position, plaintext chunk and divisor 1e12 user decrypted to the expected value.',
+        {
+          transactions: [hash],
+          data: {
+            position: PROBE_MULDIV_POSITION.toString(),
+            chunk: PROBE_MULDIV_CHUNK.toString(),
+            divisor: PROBE_MULDIV_DIVISOR.toString(),
+            expected: expected.toString(),
+            decrypted: String(decrypted),
+            resultHandle: String(resultHandle),
+          },
+        },
+      );
+    } catch (error) {
+      if (record.steps['fhe-muldiv']?.status === 'failed') throw error;
+      fail('fhe-muldiv', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  // 6. Operator expiry boundary second. Set a short expiry, then read
   // isOperator in the first block at or after it. Only a block landing
   // exactly on the expiry second proves the boundary; anything else is
   // recorded inconclusive and the script stops for a rerun.
@@ -443,7 +508,7 @@ async function main(): Promise<void> {
     console.log(`Probe step operator-expiry-boundary passed: ${evaluation.detail}`);
   }
 
-  // 6. User decrypt both probe totals back to the amounts sent.
+  // 7. User decrypt both probe totals back to the amounts sent.
   if (!alreadyPassed('user-decrypt')) {
     try {
       const loTotalHandle = await pc.readContract({
@@ -475,7 +540,7 @@ async function main(): Promise<void> {
     }
   }
 
-  // 7. Delegate then revoke on a probe AuditorAccess owned by the
+  // 8. Delegate then revoke on a probe AuditorAccess owned by the
   // holder. This instance is a probe only and is never renounced.
   if (!alreadyPassed('delegate-and-revoke')) {
     if (!delegate) {
