@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 213 source, 259 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 214 source, 260 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.
@@ -62,6 +62,7 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | Name | Used by | Purpose |
 |---|---|---|
 | BSC_TESTNET_RPC_URL | deploy, keeper, app drip, verify | BSC testnet RPC endpoint |
+| SEPOLIA_RPC_URL | deploy, probe, keeper | Sepolia RPC endpoint for SDK FHE key verification, default publicnode |
 | DEPLOYER_PRIVATE_KEY | hardhat config | Deployer key for the one approved deployment |
 | LO_ALLOW_TESTNET_DEPLOY | deploy script | Approval flag, exact value set by Shay only |
 | LO_DEPLOY_STAGE | deploy script | deploy or renounce stage |
@@ -87,6 +88,7 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | PRIVY_APP_SECRET | app server | Privy app secret for profile reads, host env only |
 | NEXT_PUBLIC_LO_SPONSOR_GAS | app | Opt-in Privy gas sponsorship flag, default off |
 | NEXT_PUBLIC_BSC_TESTNET_RPC_URL | app | Public RPC endpoint for browser reads |
+| NEXT_PUBLIC_SEPOLIA_RPC_URL | app | Sepolia RPC endpoint for SDK FHE key verification, default publicnode |
 | NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE | app | Optional override for the AuditorAccess bytecode recorded in deployments.json |
 | DATABASE_URL | app server | Postgres for durable invites and rate limits |
 | LO_SERVER_ADMIN_TOKEN | app server | Optional operations token for invite creation and listing |
