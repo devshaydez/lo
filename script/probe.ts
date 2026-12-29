@@ -66,7 +66,7 @@ import {
   recordProbeStep,
   type ProbeRecord,
 } from './probe-lib.ts';
-import { preferIpv4FirstDns } from './node-runtime.ts';
+import { exitAfterMain, preferIpv4FirstDns } from './node-runtime.ts';
 
 // Relayer calls from Node need IPv4-first DNS on this host class:
 // the IPv6 route closed the socket mid request. See AUDIT finding 48.
@@ -693,4 +693,4 @@ async function main(): Promise<void> {
   console.log('Next step: full deploy stage with Shay approval, then end to end run, then the required renounce stage.');
 }
 
-await main();
+await exitAfterMain(main);

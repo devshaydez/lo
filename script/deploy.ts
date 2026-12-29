@@ -68,7 +68,7 @@ import {
   type DeployState,
   type ReadbackCheck,
 } from './deploy-lib.ts';
-import { preferIpv4FirstDns } from './node-runtime.ts';
+import { exitAfterMain, preferIpv4FirstDns } from './node-runtime.ts';
 
 // Relayer calls from Node need IPv4-first DNS on this host class:
 // the IPv6 route closed the socket mid request. See AUDIT finding 48.
@@ -773,4 +773,4 @@ async function main(): Promise<void> {
   console.log(JSON.stringify({ loContracts, codeHashes, transactions, deployState: state }, null, 2));
 }
 
-await main();
+await exitAfterMain(main);

@@ -28,3 +28,49 @@ export function preferIpv4FirstDns(
     return false;
   }
 }
+
+export interface ExitAfterMainDeps {
+  exit?: (code: number) => void;
+  logError?: (error: unknown) => void;
+  flush?: () => Promise<void>;
+}
+
+function flushStdio(): Promise<void> {
+  const flushOne = (stream: NodeJS.WriteStream): Promise<void> =>
+    new Promise((resolve) => {
+      try {
+        stream.write('', () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  return Promise.all([flushOne(process.stdout), flushOne(process.stderr)]).then(() => undefined);
+}
+
+/// Run a script main and exit explicitly when it settles.
+///
+/// Live evidence 2026-12-29 (AUDIT finding 50): the chain probe printed
+/// completion and recorded every step, then the process hung until an
+/// outer timeout killed it at 900 seconds. The @fhevm/sdk WASM workers
+/// keep the Node event loop alive after main returns, so a bare
+/// top-level await never exits. Success exits 0, failure logs the
+/// original error and exits 1, both after flushing stdio so piped
+/// output (the deploy JSON summary) is not truncated.
+export async function exitAfterMain(
+  main: () => Promise<void>,
+  deps: ExitAfterMainDeps = {},
+): Promise<void> {
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  const logError = deps.logError ?? ((error: unknown) => console.error(error));
+  const flush = deps.flush ?? flushStdio;
+  try {
+    await main();
+  } catch (error) {
+    logError(error);
+    await flush();
+    exit(1);
+    return;
+  }
+  await flush();
+  exit(0);
+}

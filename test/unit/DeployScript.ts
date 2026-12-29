@@ -534,3 +534,23 @@ describe('preferIpv4FirstDns (AUDIT finding 48)', () => {
     );
   });
 });
+
+describe('exitAfterMain (AUDIT finding 50)', () => {
+  it('exits 0 after a successful main and 1 after a failing one, error unmasked', async () => {
+    const { exitAfterMain } = await import('../../script/node-runtime.ts');
+    const codes: number[] = [];
+    const logged: unknown[] = [];
+    const deps = {
+      exit: (code: number) => codes.push(code),
+      logError: (error: unknown) => logged.push(error),
+      flush: async () => {},
+    };
+    await exitAfterMain(async () => {}, deps);
+    const boom = new Error('probe step failed');
+    await exitAfterMain(async () => {
+      throw boom;
+    }, deps);
+    assert.deepEqual(codes, [0, 1]);
+    assert.deepEqual(logged, [boom]);
+  });
+});
