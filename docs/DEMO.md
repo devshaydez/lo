@@ -6,7 +6,7 @@ Status: pre-deployment. There is no live demo yet and no video has been recorded
 
 - One approved deployment done, deployments.json committed, `npm run verify` passing.
 - End to end run recorded with transaction hashes in deployments.json.
-- App hosted with Privy app id set, keeper running with approval flag, drip or sponsor gas path proven with a fresh embedded wallet.
+- App and keeper hosted on the one Render instance with Postgres and Privy app id set, keeper running with approval flag, drip or sponsor gas path proven with a fresh embedded wallet. Required renounce stage done after the end to end run and verify, AuditorAccess not renounced.
 - Demo accounts funded with test stablecoin and tBNB, credential issued, policy set, operator grants live.
 - Leak audit regenerated from testnet transactions and linked from the public verify page.
 
@@ -21,7 +21,7 @@ Status: pre-deployment. There is no live demo yet and no video has been recorded
 | 1:15 | Over-cap payment clamps, same-looking transaction | Policy cap, payment event identical, contractor decrypts zero received |
 | 1:35 | Contractor takes an advance, repayment from the next payment | Advance limit decrypted locally, advance lands, next payment splits repayment and net |
 | 2:00 | Accountant invite with expiry, then expiry | Invite bind, delegated books read, expiry or revoke, read fails after |
-| 2:20 | Public totals and pool solvency | Period total and epoch totals on the public verify page, no line items |
+| 2:20 | Public totals, pool snapshot and lender fee claim | Period total and epoch snapshot on the public verify page (lent-within-deposits flag, liquidity, accrued fees, utilisation), lender claims fee share, no line items |
 | 2:35 | Leak audit table and verify | docs/LEAK_AUDIT.md with LEAKS rows visible, `npm run verify` passing in a terminal |
 | 2:50 | Close | Repo link, honest limits, trust limit sentence |
 

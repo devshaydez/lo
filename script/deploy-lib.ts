@@ -6,8 +6,8 @@
 //
 // Central ABI registry: every contract setter and getter name the deploy
 // and probe scripts call is named here, in one place, and nowhere else in
-// script/. If the contracts workstream lands a different name, this file
-// is the only script file that changes.
+// script/. If a contract name ever changes, this file is the only script
+// file that changes, and preflight refuses until it matches.
 //
 // Contract names confirmed against the merged contracts:
 // - AdvancePool and InvoiceFactoring both carry setCeiling(externalEuint64,

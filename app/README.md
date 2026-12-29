@@ -19,8 +19,12 @@ and award, agent register and revoke, per-payer AuditorAccess deploy and
 registration on router, policy and period totals, delegate and revoke per
 contract in scope (same-expiry delegation reports already set), period
 close with finalisation, take advance, invoice issue, accept, advance,
-close and cancel, income proof create and revoke, credential issue and
-revoke, and lender deposit and withdraw for both pools. Counterparty
+close and cancel (a clamped invoice advance stays retryable until it
+lands), income proof create and revoke, credential issue and
+revoke, lender deposit and withdraw for both pools, and lender fee
+claim with a pending-fees read. The lender screen shows position,
+pending fees and the public epoch snapshot with lent-within-deposits
+flag, liquidity, cumulative accrued fees and utilisation. Counterparty
 emails resolve to bound wallets through the invite lookup route, which
 requires a verified Privy session. An unknown email stops the action
 before anything is sent. Every transaction receipt is awaited and its
@@ -78,7 +82,7 @@ the repo root `.env.example` for the full list.
 | `PRIVY_APP_SECRET` | app server | Privy app secret for profile reads. Server only, never in chat or repo |
 | `NEXT_PUBLIC_LO_SPONSOR_GAS` | app, public | Gas sponsorship opt in, off by default. The tBNB drip is the primary gas path |
 | `NEXT_PUBLIC_BSC_TESTNET_RPC_URL` | app, public | Read RPC for receipts, reads and encrypted input binding |
-| `NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE` | app, public | AuditorAccess creation bytecode if deployments.json does not record it |
+| `NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE` | app, public | Optional override. The deploy script records the bytecode in deployments.json, so no env is needed after deployment |
 | `DATABASE_URL` | app server | Postgres for durable invites and rate limits |
 | `LO_SERVER_ADMIN_TOKEN` | app server | Optional operations token for invite creation and listing |
 | `LO_ALLOW_LOCAL_DEV_STORE` | local only | Explicit local dev store fallback. Refused in production |
@@ -91,12 +95,13 @@ the repo root `.env.example` for the full list.
 | `LO_APP_BASE_URL` | app server | Public base URL for invite links |
 
 Contract addresses come from the repo root `deployments.json`. Empty
-`loContracts` means unavailable everywhere. The deploy script should also
-record `auditorAccessBytecode` there so payers can deploy their own
-AuditorAccess from the app. ABIs in `lib/abis.ts` are generated from
-Hardhat artifacts; regenerate after any contract change. Function names
-the app depends on are centralised in `lib/abi-names.ts`, with the
-contracts workstream assumptions written there.
+`loContracts` means unavailable everywhere. The deploy script records
+`auditorAccessBytecode` there from the compiled artifact, so payers can
+deploy their own AuditorAccess from the app with no extra env; the env
+name above overrides it when set. ABIs in `lib/abis.ts` are generated
+from Hardhat artifacts; regenerate after any contract change. Function
+names the app depends on are centralised in `lib/abi-names.ts`, confirmed
+against the merged contracts.
 
 Invites store a pending invite with a one-time token hashed at rest, role
 and accountant expiry. Amounts are never stored server side.

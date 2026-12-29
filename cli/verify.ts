@@ -88,7 +88,7 @@ export async function verifyDeployments(
           name: 'deployment',
           status: 'skipped',
           detail:
-            'Nothing deployed yet. deployments.json loContracts is empty, so there is no bytecode or transaction to verify. This is expected before Shay audits and approves the single deployment.',
+            'Nothing deployed yet. deployments.json loContracts is empty, so there is no bytecode or transaction to verify. This is expected before Shay audits and approves the staged deployment: probe first, then full deploy with read-back, end to end, verify, required renounce.',
         },
       ],
     };

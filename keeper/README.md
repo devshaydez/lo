@@ -1,7 +1,10 @@
 # Lo keeper
 
-Executes scheduled payments through the router operator grant, closes and
-finalises periods and pool epochs after public decryption is ready, with
+Executes scheduled payments through the router operator grant (only the
+payer or the registered keeper can execute a schedule), closes and
+finalises periods and pool epochs in close order, over the four epoch
+snapshot handles (outstanding, deposited, liquidity, cumulative accrued
+fees), after public decryption is ready, with
 idempotency keys, safe retries with backoff, a kill switch and structured
 logs that never decrypt and never log amounts or secrets.
 
@@ -24,7 +27,9 @@ Rules baked in:
   and `LO_KEEPER_CLOSE_EPOCH=1`, recorded in the state file so leaving a
   flag on does not close fresh periods every pass. Period close also needs
   payer opt-in on chain. Finalisation waits until public decryption is
-  ready, then sends the proof into the finalize call.
+  ready, then sends the proof into the finalize call. Epochs finalize
+  strictly in close order: a later epoch waits while an earlier one is
+  unfinalized, and the pass stops at the first epoch that cannot finalize.
 - The keeper wallet holds only gas money. Its key is server env only.
 
 ## Run
