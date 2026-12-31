@@ -608,6 +608,7 @@ async function main(): Promise<void> {
         throw error;
       }
     }
+    request.account = wallet.account;
     const hash: string = await wallet.writeContract(request);
     record.steps[stepId].transactions.push({ label, hash, from: wallet.account.address, to: address });
     save();
