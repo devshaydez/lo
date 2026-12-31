@@ -1,6 +1,6 @@
 # Evidence
 
-Status: local evidence, the completed staged probe, and the product deployment on BSC testnet. All 8 probe steps passed, chain steps 3 to 8 on 2026-12-29 and Privy steps 1 and 2 on 2026-12-31. Product contracts deployed 2026-12-31 with read-back and verify passing; end to end run and required renounce pending. The app is live at https://private-lo.vercel.app (also https://lo-live.vercel.app). Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
+Status: local evidence, the completed staged probe, and the product deployment on BSC testnet. All 8 probe steps passed, chain steps 3 to 8 on 2026-12-29 and Privy steps 1 and 2 on 2026-12-31. Product contracts deployed 2026-12-31 with read-back and verify passing, and the end to end run passed all 18 steps on 2026-12-31. Required renounce pending. The app is live at https://private-lo.vercel.app (also https://lo-live.vercel.app). Local numbers are from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes, and stay labeled local. Deployment and end to end testnet evidence are recorded below.
 
 ## Test counts, source against executed
 
@@ -67,7 +67,7 @@ Zama BSC testnet infrastructure addresses in deployments.json were verified on c
 
 ## Deployed on BSC testnet, 2026-12-31
 
-Lo product contracts deployed once on BSC testnet chain 97 on 2026-12-31 with Shay approval. Deploy stage read-back passed with no failures or warnings, and `npm run verify` against the chain passed every check (chain, code hashes, recorded transactions). Parameters: multiplier 2, advance fee 500 bps, invoice advance rate 8000 bps, pool and invoice ceilings 1,000,000 test USDT per contractor each. Deployer 0x7231ddb33da1edbf5e722ea9df032fbafad89956. End to end run pending. Renounce pending and required after the end to end run passes; until then the owner is trusted. AuditorAccess never renounces.
+Lo product contracts deployed once on BSC testnet chain 97 on 2026-12-31 with Shay approval. Deploy stage read-back passed with no failures or warnings, and `npm run verify` against the chain passed every check (chain, code hashes, recorded transactions). Parameters: multiplier 2, advance fee 500 bps, invoice advance rate 8000 bps, pool and invoice ceilings 1,000,000 test USDT per contractor each. Deployer 0x7231ddb33da1edbf5e722ea9df032fbafad89956. End to end run passed all 18 steps on 2026-12-31, recorded below. Renounce pending and required after the end to end run passes; until then the owner is trusted. AuditorAccess never renounces.
 
 | Contract | Address |
 |---|---|
@@ -117,9 +117,236 @@ Deploy and wire transactions, 28 total, each receipt confirmed before the step w
 | wire:pool-ceiling | [0x7cd0cc6ab4d887de58acdaf688f6c21a6e9a19387fe7fd2eeb038a82c9e30e10](https://testnet.bscscan.com/tx/0x7cd0cc6ab4d887de58acdaf688f6c21a6e9a19387fe7fd2eeb038a82c9e30e10) |
 | wire:invoice-ceiling | [0x0293acd9ff4e00f73c35929568bbd1e873e8edad69b91f2a9dbb376d7399fbfb](https://testnet.bscscan.com/tx/0x0293acd9ff4e00f73c35929568bbd1e873e8edad69b91f2a9dbb376d7399fbfb) |
 
+## End to end run on BSC testnet, completed 2026-12-31
+
+All 18 of 18 steps passed on BSC testnet chain 97 on 2026-12-31, against the product contracts above, with 76 recorded transactions. Amounts below are test USDT, decrypted by the role that owns each figure. The run record file stays local and is gitignored; every transaction hash from it is listed here, grouped by step. Two checks were simulation only and sent no transaction: the stranger schedule execution and the deposit during epoch finalization. Sealed bid evaluate and award were not part of this run, and the app drip route was not tested, as the fresh wallet step states.
+
+Role wallets:
+
+```text
+payer: 0x7231DdB33DA1eDbF5E722EA9DF032FBAfad89956
+
+keeper: 0x443c34E2A77F7DB3930b1A7645dd4B91Ea7282Be
+
+issuer: 0x9a156Dbe1793baf71D256a8804Ebd8291b4f8191
+
+contractor: 0x4ebE947d65a8734Ca64fF6776dc2760A5d8e22cC
+
+contractor2: 0x6E448C1BD78e5c5891b3DcAcD6E4222Cfb66D17f
+
+lender: 0xdd8E2A45Af149B6FcF54C10c7a4745e56EA96dE9
+
+auditor: 0x2d08BF919D37155403A1e115F8791b1E40FB546E
+
+verifier: 0xd3638e63A32D3409ABcCf1f5F0AF8EF86A9EE444
+
+freshWallet: 0xD9cD5e8D739443cde0C3693e2fA8C457252b7b4b
+```
+
+### Step 1: preflight-and-gas, passed
+
+Wiring read back. Baselines decrypted: payer balance 0.1 test USDT, period 0 total 0, pool liquidity 0. Role wallets funded with tBNB, keeper period close opt-in true. Multiplier 2, advance fee 500 bps, invoice advance rate 8000 bps.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:contractor:1 | [0xa84285eb7719e6b6aaa1937e8e45dc6aeb5c2cf6a1dba3d8effe690e0b3dca26](https://testnet.bscscan.com/tx/0xa84285eb7719e6b6aaa1937e8e45dc6aeb5c2cf6a1dba3d8effe690e0b3dca26) |
+| gas-topup:contractor2:1 | [0x9e55793c5aacc6eec78641979e7f50776e338b3d56dc54d72ea913a284adaf68](https://testnet.bscscan.com/tx/0x9e55793c5aacc6eec78641979e7f50776e338b3d56dc54d72ea913a284adaf68) |
+| gas-topup:lender:1 | [0x4407e002ae5e43cd6b8ce67401acfd9195809edd4143474947aea20ae952fef9](https://testnet.bscscan.com/tx/0x4407e002ae5e43cd6b8ce67401acfd9195809edd4143474947aea20ae952fef9) |
+| gas-topup:auditor:1 | [0xc01cd066b21975b4b126eb3ab872647ce9a41eaed6022a5ad42a22ba5b6756d7](https://testnet.bscscan.com/tx/0xc01cd066b21975b4b126eb3ab872647ce9a41eaed6022a5ad42a22ba5b6756d7) |
+| gas-topup:verifier:1 | [0x0257ee10475cbd2c2ba744f468d34ef14b4811b5ff6f6dcdf2ee30ac3bc3e3fc](https://testnet.bscscan.com/tx/0x0257ee10475cbd2c2ba744f468d34ef14b4811b5ff6f6dcdf2ee30ac3bc3e3fc) |
+
+### Step 2: fund, passed
+
+Payer wrapped 20,000 test USDT and lender wrapped 10,000. Decrypted balances: payer 20,000.1, lender 10,000.
+
+| Transaction | Hash |
+|---|---|
+| fund:payer-mint | [0xb7a1818be46e3462b8d1e80a20df844b93400e500f10deebd19155bc3f75c774](https://testnet.bscscan.com/tx/0xb7a1818be46e3462b8d1e80a20df844b93400e500f10deebd19155bc3f75c774) |
+| fund:payer-approve | [0xb00c6a02f5bbc9b1ab2fe87b89197a25fb22e1671702ff06467ab2d269e58ff4](https://testnet.bscscan.com/tx/0xb00c6a02f5bbc9b1ab2fe87b89197a25fb22e1671702ff06467ab2d269e58ff4) |
+| fund:payer-wrap | [0xa6711177b58d9eea3136dad222517292fe1048d217460458e6bc7ab2683cd0c3](https://testnet.bscscan.com/tx/0xa6711177b58d9eea3136dad222517292fe1048d217460458e6bc7ab2683cd0c3) |
+| fund:lender-mint | [0x58d8b89dda56f78b6a0b08148ae61cdfc68fa33c78de47027c6ecac9362936db](https://testnet.bscscan.com/tx/0x58d8b89dda56f78b6a0b08148ae61cdfc68fa33c78de47027c6ecac9362936db) |
+| fund:lender-approve | [0x4c5aabfa408a95c3a765c7245d3b89e6917051a8cea5b02c5bfa87f0acc17795](https://testnet.bscscan.com/tx/0x4c5aabfa408a95c3a765c7245d3b89e6917051a8cea5b02c5bfa87f0acc17795) |
+| fund:lender-wrap | [0x2e037c26850343149b61e9e53e66c770630377140b5ea22e6e617c2eb45dee29](https://testnet.bscscan.com/tx/0x2e037c26850343149b61e9e53e66c770630377140b5ea22e6e617c2eb45dee29) |
+
+### Step 3: operator-grants, passed
+
+Operator grants for 7 days: payer to router and factoring, lender to pool and factoring. No contractor grant, because the contracts never move contractor funds.
+
+| Transaction | Hash |
+|---|---|
+| operator:payer-router:1799326747 | [0xd52646a5859d29e8aa8b53918019c87b87dd901e20b4b231688418d9197d92d7](https://testnet.bscscan.com/tx/0xd52646a5859d29e8aa8b53918019c87b87dd901e20b4b231688418d9197d92d7) |
+| operator:payer-factoring:1799326747 | [0xc76275ee970a4d4f985ef152c03e40f61cb25be4675f8862695319d151cd2bb5](https://testnet.bscscan.com/tx/0xc76275ee970a4d4f985ef152c03e40f61cb25be4675f8862695319d151cd2bb5) |
+| operator:lender-pool:1799326747 | [0x7926e422f190d590ee8ef0cd33e806e39253aff4137096c86de21da62c74eb5f](https://testnet.bscscan.com/tx/0x7926e422f190d590ee8ef0cd33e806e39253aff4137096c86de21da62c74eb5f) |
+| operator:lender-factoring:1799326747 | [0x486e670956c0ed3e7f459466470ecf088a6e27e06afd24ff22056b2ad0b6845b](https://testnet.bscscan.com/tx/0x486e670956c0ed3e7f459466470ecf088a6e27e06afd24ff22056b2ad0b6845b) |
+
+### Step 4: spend-policy, passed
+
+Policy set: 5,000 test USDT per payment cap, decrypted back as set, credential required at tier 1, 30 day window.
+
+| Transaction | Hash |
+|---|---|
+| policy:set | [0xb14512650121d476630460c1603fc777d6d34227fbde518951bdca106cd15060](https://testnet.bscscan.com/tx/0xb14512650121d476630460c1603fc777d6d34227fbde518951bdca106cd15060) |
+
+### Step 5: credentials, passed
+
+Issuer credentialed both contractors and the fresh wallet, approved tier 2. Contractor decrypted own flag true and tier 2.
+
+| Transaction | Hash |
+|---|---|
+| credential:contractor | [0xbd09f29279d421610de53938edcb6bff5062967834a74e393520c5532bb76819](https://testnet.bscscan.com/tx/0xbd09f29279d421610de53938edcb6bff5062967834a74e393520c5532bb76819) |
+| credential:contractor2 | [0x6de5200497c483d1e18472f1d2d46cae885d6ac2a2c5071afa0c90c22b989e67](https://testnet.bscscan.com/tx/0x6de5200497c483d1e18472f1d2d46cae885d6ac2a2c5071afa0c90c22b989e67) |
+| credential:freshWallet | [0x5be4f4eca52f4256e80758d27ef64f9a53c84dfff8592a0e7151e147ba1ef0f1](https://testnet.bscscan.com/tx/0x5be4f4eca52f4256e80758d27ef64f9a53c84dfff8592a0e7151e147ba1ef0f1) |
+
+### Step 6: single-pay, passed
+
+Paid 2,000 test USDT. Contractor balance decrypted 0 to 2,000, running total 2,000.
+
+| Transaction | Hash |
+|---|---|
+| pay:single | [0x59273bc29ed6f530ed261c038092ea3c56a1e82951a58fbed57683f4fc18b4bd](https://testnet.bscscan.com/tx/0x59273bc29ed6f530ed261c038092ea3c56a1e82951a58fbed57683f4fc18b4bd) |
+
+### Step 7: batch-pay, passed
+
+Batch of 2 paid 1,000 and 500 test USDT. Balances decrypted: contractor 3,000, contractor2 500.
+
+| Transaction | Hash |
+|---|---|
+| pay:batch | [0x4f1050e6ed39fde3aab475808e57ef34fd259c50f62c91bc45574a4eca9c08b6](https://testnet.bscscan.com/tx/0x4f1050e6ed39fde3aab475808e57ef34fd259c50f62c91bc45574a4eca9c08b6) |
+
+### Step 8: advance, passed
+
+Lender deposited 5,000 test USDT, position decrypted 5,000. Contractor advanced 1,500 gross, fee 75 at 500 bps, net 1,425 landed, balance 3,000 to 4,425, outstanding decrypted 1,500.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:lender:2 | [0xf5e4cbc9b5b2f759808d676ad9effdc0b7645dfa847b2037678a52276c2aaca0](https://testnet.bscscan.com/tx/0xf5e4cbc9b5b2f759808d676ad9effdc0b7645dfa847b2037678a52276c2aaca0) |
+| pool:lender-deposit | [0x629314b2dcccf7147c264235572ddeb1cca4fa7aed610fcdfeadc9899c1b27ac](https://testnet.bscscan.com/tx/0x629314b2dcccf7147c264235572ddeb1cca4fa7aed610fcdfeadc9899c1b27ac) |
+| pool:request-advance | [0x6325a9a0ba0aa8b853c91c013ba0026e3fcb6c204178fa778880b6b9492c3396](https://testnet.bscscan.com/tx/0x6325a9a0ba0aa8b853c91c013ba0026e3fcb6c204178fa778880b6b9492c3396) |
+
+### Step 9: repayment-waterfall, passed
+
+Payer paid 2,000 gross. Repayment leg 1,500 went to the pool, contractor net 500, balance 4,425 to 4,925, outstanding decrypted to zero, pool liquidity decrypted 5,075.
+
+| Transaction | Hash |
+|---|---|
+| pay:waterfall | [0x4a5bd02fc4d523dd1a859d0db6f7b178ea27ec9eaa947ed8181c63fdeece7916](https://testnet.bscscan.com/tx/0x4a5bd02fc4d523dd1a859d0db6f7b178ea27ec9eaa947ed8181c63fdeece7916) |
+
+### Step 10: invoice, passed
+
+Invoice 0, face 1,000 test USDT. Advance 800 at 8000 bps landed, payer paid 1,000 through the router, residual 200 reached the contractor, outstanding decrypted to zero, both parties closed, status Settled.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:lender:3 | [0x911fe13392b90531c3364aceebf0ec2b5bbbaabb4e0b5a37916606b5fedc6217](https://testnet.bscscan.com/tx/0x911fe13392b90531c3364aceebf0ec2b5bbbaabb4e0b5a37916606b5fedc6217) |
+| gas-topup:contractor:2 | [0x272a119a45d8c3d8d6a10ac5360512c11b2ee826357dab09d005bf9f5f8333ae](https://testnet.bscscan.com/tx/0x272a119a45d8c3d8d6a10ac5360512c11b2ee826357dab09d005bf9f5f8333ae) |
+| factoring:lender-deposit | [0x1e924e32a377b59761e158e2af0f8d11dee28bac3e28427ad1093265b206a3d8](https://testnet.bscscan.com/tx/0x1e924e32a377b59761e158e2af0f8d11dee28bac3e28427ad1093265b206a3d8) |
+| invoice:issue | [0x504deec7e4aae16e1aaf82c5c29e0932bb384f68cec67222ef45c04b9b02be68](https://testnet.bscscan.com/tx/0x504deec7e4aae16e1aaf82c5c29e0932bb384f68cec67222ef45c04b9b02be68) |
+| invoice:accept | [0xe474a1a7bbc565c485040589d844473200e2d7f55f5a8a03de8e43c57017f513](https://testnet.bscscan.com/tx/0xe474a1a7bbc565c485040589d844473200e2d7f55f5a8a03de8e43c57017f513) |
+| invoice:advance | [0xf7985ab0bf44a2b120f6fc035932db93a9ae6b343ac5c8e75a77c25bc75fce2e](https://testnet.bscscan.com/tx/0xf7985ab0bf44a2b120f6fc035932db93a9ae6b343ac5c8e75a77c25bc75fce2e) |
+| invoice:pay | [0x259a7d34765d5bb2e42658c5acbbbedabbe96f17bcfddefadff812ac23f0c962](https://testnet.bscscan.com/tx/0x259a7d34765d5bb2e42658c5acbbbedabbe96f17bcfddefadff812ac23f0c962) |
+| invoice:close-contractor | [0x86d6a14f22595c6a79ae4c2a9838f0f67c02543f36dffe53353dab117ddefb2e](https://testnet.bscscan.com/tx/0x86d6a14f22595c6a79ae4c2a9838f0f67c02543f36dffe53353dab117ddefb2e) |
+| invoice:close-payer | [0xfad0807975a419e1f461df7784e732621f7c76f0f17e5c66653bb207fe07f0f9](https://testnet.bscscan.com/tx/0xfad0807975a419e1f461df7784e732621f7c76f0f17e5c66653bb207fe07f0f9) |
+
+### Step 11: scheduled-payment, passed
+
+Scheduled 300 test USDT to the contractor. A stranger executeScheduled call reverted NotPayerOrKeeper in simulation, so no transaction hash exists for that check. The keeper executed at or after the due time, contractor balance decrypted 5,925 to 6,225, running total 6,300, executions left zero.
+
+| Transaction | Hash |
+|---|---|
+| schedule:create | [0xc21d8c201906f8ae908030eb446ad11fd4fa6a9f22604b9dbe3f95b4a4036801](https://testnet.bscscan.com/tx/0xc21d8c201906f8ae908030eb446ad11fd4fa6a9f22604b9dbe3f95b4a4036801) |
+| schedule:keeper-execute | [0x871efd1287144f3c95e019d8dfc7005e3ae01284723de3d74c6aaf1488d6e416](https://testnet.bscscan.com/tx/0x871efd1287144f3c95e019d8dfc7005e3ae01284723de3d74c6aaf1488d6e416) |
+
+### Step 12: blocked-pay, passed
+
+Paid 6,000 test USDT against the 5,000 per payment cap, with payer balance covering it. The transaction succeeded and the payment clamped to zero, not to the cap: contractor balance, payer balance and period total all decrypted unchanged, last payment 0. A blocked payment looks like a normal transaction on chain.
+
+| Transaction | Hash |
+|---|---|
+| pay:blocked-over-cap | [0x1b11255f69117f77c02633541f4557217e2240729f8467f1fa55073182494e79](https://testnet.bscscan.com/tx/0x1b11255f69117f77c02633541f4557217e2240729f8467f1fa55073182494e79) |
+
+### Step 13: period-close-finalize, passed
+
+Period 0 closed by the keeper under payer opt-in. Public decrypted total 6,800 test USDT, finalized with KMS proof, periodInfo read back.
+
+| Transaction | Hash |
+|---|---|
+| period:close | [0xf6b4be30e6271043befafbcd9c3d94fd96426fa9b4ab03ceac945041cf9e5525](https://testnet.bscscan.com/tx/0xf6b4be30e6271043befafbcd9c3d94fd96426fa9b4ab03ceac945041cf9e5525) |
+| period:finalize | [0xcdda6fb75fa77b403e9b5bbefab31ec52aa8cefa7b232a8fda3a03540d83df33](https://testnet.bscscan.com/tx/0xcdda6fb75fa77b403e9b5bbefab31ec52aa8cefa7b232a8fda3a03540d83df33) |
+
+### Step 14: epoch-close-finalize-claim-withdraw, passed
+
+Epoch 0 closed by the keeper. Lender withdrew 500 test USDT before finalize and it succeeded, position decrypted 4,500. A 100 deposit in that window reverted EpochFinalizationPending in simulation, so no transaction hash exists for that check. Finalized snapshot: outstanding 0, deposited 5,000, liquidity 5,075, accrued fees 75. Lender claimed 67.5 in fees on the reduced position, withdrew 1,000 more, position decrypted 3,500.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:lender:5 | [0xa12ef466bc692056fa2371ec6c781a34037ea8e780cf62392a0858919997007e](https://testnet.bscscan.com/tx/0xa12ef466bc692056fa2371ec6c781a34037ea8e780cf62392a0858919997007e) |
+| epoch:close | [0x301a6ac40b029a08d8215fc1a62a2a049afb8e4ebd3dc91bff3f37ba9e0cd43a](https://testnet.bscscan.com/tx/0x301a6ac40b029a08d8215fc1a62a2a049afb8e4ebd3dc91bff3f37ba9e0cd43a) |
+| pool:withdraw-before-finalize | [0x938a7875e6bb870029b69aa92b53b5b1fd192bc106c001ef53df4e94e3f0067e](https://testnet.bscscan.com/tx/0x938a7875e6bb870029b69aa92b53b5b1fd192bc106c001ef53df4e94e3f0067e) |
+| epoch:finalize | [0x497216fbb7a40e7cc7e7f902d9240e94fb7f27846abf0745fb680b959b52810f](https://testnet.bscscan.com/tx/0x497216fbb7a40e7cc7e7f902d9240e94fb7f27846abf0745fb680b959b52810f) |
+| pool:claim-fees | [0x33dad30976ad7f3b9f502f6f9a148a190fec0e5d45a38cde2740385deb8ae528](https://testnet.bscscan.com/tx/0x33dad30976ad7f3b9f502f6f9a148a190fec0e5d45a38cde2740385deb8ae528) |
+| pool:withdraw | [0x5c8cea643593c6f681052e456d9932e2b37486a3ba742a9879dfeb148df8df26](https://testnet.bscscan.com/tx/0x5c8cea643593c6f681052e456d9932e2b37486a3ba742a9879dfeb148df8df26) |
+
+### Step 15: auditor-delegate-read-revoke, passed
+
+Short grant: auditor decrypted the period total 6,800 test USDT, the expiry passed, and a fresh permit read failed. Long grant: auditor decrypted 6,800, the grant was revoked early, expiryOf read zero, and a fresh permit read failed. Expiry and revocation are both enforced on a fresh permit.
+
+| Transaction | Hash |
+|---|---|
+| auditor:delegate-short:1798722909 | [0xa3b6ec80fc7e0de28c78c7df94db8d6a3eea2752d3081e1e48378521d9e93f3e](https://testnet.bscscan.com/tx/0xa3b6ec80fc7e0de28c78c7df94db8d6a3eea2752d3081e1e48378521d9e93f3e) |
+| auditor:delegate-long:1798809311 | [0xccc6db39f1c53b45292665650a1cddb3ba622c493005f0804cced29c6159c326](https://testnet.bscscan.com/tx/0xccc6db39f1c53b45292665650a1cddb3ba622c493005f0804cced29c6159c326) |
+| auditor:revoke-period | [0xbf1de2af344e832b99c3a5b585ea3382008dbd96c7cfc6b2b805dc2047d962a4](https://testnet.bscscan.com/tx/0xbf1de2af344e832b99c3a5b585ea3382008dbd96c7cfc6b2b805dc2047d962a4) |
+
+### Step 16: income-proof, passed
+
+Income proof 0 created for a 1,000 test USDT threshold. The verifier decrypted the result to true. Amount and threshold stayed encrypted.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:contractor:4 | [0x458a407f4b08c5a46776a71e91f73a0d8251614d49c5db9f9f67f159e6844df3](https://testnet.bscscan.com/tx/0x458a407f4b08c5a46776a71e91f73a0d8251614d49c5db9f9f67f159e6844df3) |
+| income:prove | [0x1e0df4937449d8067eef15b6ec301ad02dcc4d0855a219f51d10ecca4dcef41e](https://testnet.bscscan.com/tx/0x1e0df4937449d8067eef15b6ec301ad02dcc4d0855a219f51d10ecca4dcef41e) |
+
+### Step 17: factoring-ceiling, passed
+
+Finding, stated plainly: the invoice advance ceiling is all or nothing. Invoice 1 had face 2,000,000 test USDT, so the advance at 8000 bps would be 1,600,000, above the 1,000,000 ceiling. The advance transaction succeeded and paid zero. It did not pay a partial amount up to the ceiling. A retry also paid zero, with the invoice still Advanced and unsettled, so it stayed retryable. The policy cap was then raised, the payer paid the full 2,000,000 through the router, the full residual landed, outstanding decrypted to zero, both parties closed, status Settled, and the policy cap was restored to 5,000.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:lender:4 | [0x485df3128a6386c8dfbc011a9869db55ee80a78e62d9f564afd55ab2ec954682](https://testnet.bscscan.com/tx/0x485df3128a6386c8dfbc011a9869db55ee80a78e62d9f564afd55ab2ec954682) |
+| gas-topup:contractor:3 | [0xb0bf393ff6b67ce90722568070378539c4a2d2384258734949b6af8f4abf5b7f](https://testnet.bscscan.com/tx/0xb0bf393ff6b67ce90722568070378539c4a2d2384258734949b6af8f4abf5b7f) |
+| ceiling:lender-mint-1 | [0x382d2596f8b347ac1430ed7b4d5c0613883b2db383dffc5ac72ecc8dbe499205](https://testnet.bscscan.com/tx/0x382d2596f8b347ac1430ed7b4d5c0613883b2db383dffc5ac72ecc8dbe499205) |
+| ceiling:lender-mint-2 | [0xde94b145e0e4542798b9fed93af114bb79d527a010d55b7a9c43e9c205389a03](https://testnet.bscscan.com/tx/0xde94b145e0e4542798b9fed93af114bb79d527a010d55b7a9c43e9c205389a03) |
+| ceiling:lender-approve | [0x2f399155d0518625cbec56c4f6a1dd8cc2929533f6e33ff230a2a6e65d0990f9](https://testnet.bscscan.com/tx/0x2f399155d0518625cbec56c4f6a1dd8cc2929533f6e33ff230a2a6e65d0990f9) |
+| ceiling:lender-wrap | [0x209a4395d5ad870765607f18c45dcb8ec9c7f11472d986e7e642490a38fa761d](https://testnet.bscscan.com/tx/0x209a4395d5ad870765607f18c45dcb8ec9c7f11472d986e7e642490a38fa761d) |
+| ceiling:lender-deposit | [0x5b751df99f035af0698bb16777c266b7c07858aac9951d567cfae1fb258b3af7](https://testnet.bscscan.com/tx/0x5b751df99f035af0698bb16777c266b7c07858aac9951d567cfae1fb258b3af7) |
+| ceiling:invoice-issue | [0x028924c83d6f4a58ff7572188a9e91db3b7453f4124fa94e03f094079884bde6](https://testnet.bscscan.com/tx/0x028924c83d6f4a58ff7572188a9e91db3b7453f4124fa94e03f094079884bde6) |
+| ceiling:invoice-accept | [0xb54c418e521487a8bb5f125c985223d423a55ab2fcb6843b5faa864eec53ef93](https://testnet.bscscan.com/tx/0xb54c418e521487a8bb5f125c985223d423a55ab2fcb6843b5faa864eec53ef93) |
+| ceiling:advance-over-ceiling | [0x043ea7f5ea4ac7e0e3c18d1310e44afd4a081da6e75c10b60fcd38e68db3ab1e](https://testnet.bscscan.com/tx/0x043ea7f5ea4ac7e0e3c18d1310e44afd4a081da6e75c10b60fcd38e68db3ab1e) |
+| ceiling:advance-retry | [0xc38da96890c40cd8f534fe308da2847c283d2265ad0ad64a0492de517ad0941b](https://testnet.bscscan.com/tx/0xc38da96890c40cd8f534fe308da2847c283d2265ad0ad64a0492de517ad0941b) |
+| ceiling:policy-raise | [0xe82be8d2cc540c6cd8fbf00f1ada32c4dea8d7cdb578926e183fa5ff9f7f361b](https://testnet.bscscan.com/tx/0xe82be8d2cc540c6cd8fbf00f1ada32c4dea8d7cdb578926e183fa5ff9f7f361b) |
+| ceiling:payer-mint-1 | [0xd4dc913446f73e112a1d9c60b0b9f70f7f28b4f2656a64c948ab06780a02e349](https://testnet.bscscan.com/tx/0xd4dc913446f73e112a1d9c60b0b9f70f7f28b4f2656a64c948ab06780a02e349) |
+| ceiling:payer-mint-2 | [0x551935a6e4dcafc9aa2ce027019e703a9ccb4082d8151a2a11355b4acb8a7817](https://testnet.bscscan.com/tx/0x551935a6e4dcafc9aa2ce027019e703a9ccb4082d8151a2a11355b4acb8a7817) |
+| ceiling:payer-approve | [0x24bd3036738cc8f74b33ce36afa7c9980815966e4e6927fe9fa2df5ae1d7d551](https://testnet.bscscan.com/tx/0x24bd3036738cc8f74b33ce36afa7c9980815966e4e6927fe9fa2df5ae1d7d551) |
+| ceiling:payer-wrap | [0xb5a0826c10324c1d21d662c39d63fdea21f7786c9bf04d11e3eb0f866e97814e](https://testnet.bscscan.com/tx/0xb5a0826c10324c1d21d662c39d63fdea21f7786c9bf04d11e3eb0f866e97814e) |
+| ceiling:invoice-pay | [0x267c5518d2812bab442479665017599c630c856c4ca45a3503120e718b785383](https://testnet.bscscan.com/tx/0x267c5518d2812bab442479665017599c630c856c4ca45a3503120e718b785383) |
+| ceiling:close-contractor | [0x2b6886e46e3a3995efd1be141106a977f11dbcfa872d2b284244469135baacb8](https://testnet.bscscan.com/tx/0x2b6886e46e3a3995efd1be141106a977f11dbcfa872d2b284244469135baacb8) |
+| ceiling:close-payer | [0x72de88d9b0e51bc2fea766056ba7a0d777fa9a5ae208f633f3a1cd27594e034c](https://testnet.bscscan.com/tx/0x72de88d9b0e51bc2fea766056ba7a0d777fa9a5ae208f633f3a1cd27594e034c) |
+| ceiling:policy-restore | [0x70decab8c5c471024991b97fe56645617d75a220019b6bb7c2792e4381333d20](https://testnet.bscscan.com/tx/0x70decab8c5c471024991b97fe56645617d75a220019b6bb7c2792e4381333d20) |
+
+### Step 18: fresh-wallet, passed
+
+Fresh wallet started at 0 wei, was funded 0.0002 tBNB, then spent 1 wei of dust. Every balance stayed below the 0.002 tBNB drip refill threshold, so the wallet was drip eligible throughout. The app drip route itself was not tested in this run: it needs a Privy session, DATABASE_URL and its secret, so only the threshold logic was checked at script level. The wallet wrapped 100 test USDT, the payer paid it 50, and its balance decrypted to 150.
+
+| Transaction | Hash |
+|---|---|
+| fresh:gas-funding | [0xcddab8c70e57d03ad545eda54674ed94f83b66cc7851f20c2103c40fdc9b3731](https://testnet.bscscan.com/tx/0xcddab8c70e57d03ad545eda54674ed94f83b66cc7851f20c2103c40fdc9b3731) |
+| fresh:dust-spend | [0x1a6cb7d203c1d647e307a9a6dde6fe89e416c75d8904d8605461f4af518a540b](https://testnet.bscscan.com/tx/0x1a6cb7d203c1d647e307a9a6dde6fe89e416c75d8904d8605461f4af518a540b) |
+| fresh:mint | [0x4b86ac4b82a45023fa5e338492aca6c6285cd7b71465229cd113329e77d897e9](https://testnet.bscscan.com/tx/0x4b86ac4b82a45023fa5e338492aca6c6285cd7b71465229cd113329e77d897e9) |
+| fresh:approve | [0x18020a8aae97b67682fb2adf3286e406e9c3348e9697552ceebfe698cc919602](https://testnet.bscscan.com/tx/0x18020a8aae97b67682fb2adf3286e406e9c3348e9697552ceebfe698cc919602) |
+| fresh:wrap | [0xae209b95247a5a3c43a2c70c1c060c1b5e3a6f7e700ed190f8a25fc58b38d0cf](https://testnet.bscscan.com/tx/0xae209b95247a5a3c43a2c70c1c060c1b5e3a6f7e700ed190f8a25fc58b38d0cf) |
+| fresh:payer-pay | [0xdbbc927a96939c90976bbe4a868f3a57e91556afc0636eba08bca87e52b71875](https://testnet.bscscan.com/tx/0xdbbc927a96939c90976bbe4a868f3a57e91556afc0636eba08bca87e52b71875) |
 ## What is not evidence yet
 
-- No deployed Lo product contract addresses or code hashes from chain. Probe contract addresses above are the only Lo testnet deployments.
 - No transaction sent from a Privy embedded wallet yet, and no silent decrypt or sponsored gas proof. Sign-in, wallet creation and the drip to that wallet are proven above.
-- No testnet gas, HCU, leak or end to end measurements.
+- No testnet gas table, HCU re-measurement or leak audit from recorded testnet transactions yet. The end to end run above is recorded, but those regenerations are still open in docs/AUDIT.md step 11.
+- Sealed bid evaluate and award were not part of the end to end run, and the app drip route was not tested in it. Both still need live proof.
 - No independent audit. docs/AUDIT.md is a self-audit.
