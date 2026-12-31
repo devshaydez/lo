@@ -8,14 +8,30 @@
 //
 // What it does, in order, against the contracts recorded in
 // deployments.json, with the deployer as demo payer, the recorded
-// keeper and issuer keys, and five fresh role wallets (contractor,
-// contractor2, lender, auditor, verifier):
-//   0. Preflight and gas: wiring read-back, baselines decrypted by the
-//      payer, role wallets topped up with tBNB from the deployer.
+// keeper and issuer keys, and six fresh role wallets (contractor,
+// contractor2, lender, auditor, verifier, freshWallet). Sequence
+// design for the redeploy-deciding checks: the scheduled payment and
+// the blocked over-cap pay run before the period closes, so the
+// period total includes the scheduled 300 and the blocked step can
+// assert the open period total is unchanged. The factoring ceiling
+// invoice runs after the period closes, because payInvoice records
+// into the period total and needs the policy cap raised to
+// 3,000,000; running it after the close keeps the closed period
+// total at the small payments and the blocked step still sees the
+// 5,000 cap. The policy is restored to a 5,000 per payment cap
+// after, with the window cap left raised because spent-in-window
+// (about 2,006,800 by then) is preserved across policy edits and a
+// restored 1,000,000 window would clamp every later payment.
+//   0. Preflight and gas: wiring read-back (router keeper included),
+//      baselines decrypted by the payer, role wallets topped up with
+//      tBNB from the deployer, except freshWallet, which is funded
+//      in its own step so the drip threshold check is honest.
 //   1. Fund: payer wraps 20,000 test USDT, lender wraps 10,000.
 //   2. Operator grants with a 7 day expiry.
 //   3. Spend policy: 5,000 per payment cap, credential required.
-//   4. Credentials for both contractors, issued by the issuer.
+//   4. Credentials for both contractors and freshWallet, issued by
+//      the issuer. FreshWallet needs one or the policy clamps the
+//      payer payment in the last step to zero.
 //   5. Single pay 2,000, contractor decrypts the balance back.
 //   6. Batch pay 2: 1,000 and 500, balances decrypted back.
 //   7. Lender deposits 5,000 into AdvancePool, contractor advances
@@ -26,19 +42,43 @@
 //      contractor issues 1,000, payer accepts, advance pays 800,
 //      payer pays 1,000 through the router, 200 residual lands,
 //      both parties close, status settles.
-//  10. Period close by the keeper (demo payer opted in at deploy),
+//  10. Scheduled payment: payer schedules 300 to the contractor, a
+//      stranger executeScheduled reverts, the keeper executes when
+//      due, contractor balance decrypts up 300.
+//  11. Blocked pay: 6,000 against the 5,000 per payment cap. The
+//      transaction must succeed and clamp to zero, not to the cap,
+//      with contractor balance, payer balance and the open period
+//      total all decrypted unchanged.
+//  12. Period close by the keeper (demo payer opted in at deploy),
 //      public decrypt with proof, finalize, public total read back.
-//  11. Epoch close by the keeper, public decrypt of the four snapshot
-//      handles, finalize with the KMS proof, lender claims fees and
-//      withdraws 1,000, balances decrypted back.
-//  12. Auditor delegation on the deployed demo AuditorAccess:
-//      register if needed, delegate, auditor decrypts the period
-//      total through the delegation, revoke, expiry reads zero.
-//  13. Income proof: contractor proves a 1,000 threshold to the
+//      Total delta 6,800: single, batch, waterfall, invoice and
+//      scheduled payments, blocked pay contributing zero.
+//  13. Factoring ceiling: lender adds 2,000,000 factoring liquidity,
+//      contractor issues a 2,000,000 invoice, payer accepts. The
+//      80 percent advance is 1,600,000, above the 1,000,000
+//      per-contractor ceiling. The contract is all or nothing, not a
+//      partial clamp to the ceiling: the advance clamps to zero,
+//      outstanding decrypts to zero, a retry also pays zero and the
+//      invoice stays retryable. Policy cap raised to 3,000,000 so
+//      the payer can pay the 2,000,000 invoice through the router,
+//      residual 2,000,000 lands, both close, policy restored.
+//  14. Epoch window: keeper closes the epoch, lender withdraws 500
+//      before finalize and it succeeds, a lender deposit in the
+//      window reverts, then finalize with the KMS proof, lender
+//      claims fees on the reduced position and withdraws 1,000.
+//  15. Auditor delegation on the deployed demo AuditorAccess:
+//      short expiry grant, auditor decrypts the period total, wait
+//      past expiry, a fresh permit read must fail. Then a longer
+//      grant, read succeeds, revoke early, expiry zero, read fails.
+//  16. Income proof: contractor proves a 1,000 threshold to the
 //      verifier, verifier decrypts the result to true.
-//  14. Blocked pay: 6,000 against the 5,000 per payment cap. The
-//      router select clamps to zero, not to the cap. The contractor
-//      balance delta is decrypted and recorded as observed.
+//  17. Fresh wallet: funded 0.0002 tBNB from the faucet wallet when
+//      its key is in env, else the deployer, source recorded.
+//      Drip refill threshold checked at script level against the
+//      live balance (the app drip route is not tested here, it
+//      needs a Privy session, DATABASE_URL and its secret). Fresh
+//      wallet mints and wraps 100, payer pays it 50, balance
+//      decrypts to 150.
 //
 // Amounts are micro units, 6 decimals, test money with no value.
 //
@@ -50,9 +90,11 @@
 // step records a short error and stops the run.
 //
 // Role private keys are generated once and stored only in
-// ~/.lo-e2e-keys.env with mode 600, outside the repo. The record file
-// holds addresses only. If the record names role addresses but the
-// keys file is gone, the script refuses rather than orphaning them.
+// ~/.lo-e2e-keys.env with mode 600, outside the repo. A role added
+// after the keys file exists (freshWallet) is generated and appended
+// to the same file. The record file holds addresses only. If the
+// record names a role address but its key is gone, the script
+// refuses rather than orphaning it.
 //
 // Run with the keeper service stopped: a live keeper could close the
 // demo payer period or an epoch mid-run and split the totals this
@@ -65,8 +107,10 @@
 //     LO_ALLOW_TESTNET_E2E=shay-approved node script/e2e.ts
 // Env names: DEPLOYER_PRIVATE_KEY, KEEPER_PRIVATE_KEY (or
 // LO_KEEPER_PRIVATE_KEY), ISSUER_PRIVATE_KEY (or
-// LO_ISSUER_PRIVATE_KEY), BSC_TESTNET_RPC_URL, SEPOLIA_RPC_URL,
-// LO_E2E_RECORD_PATH. Values never belong in the repo or chat.
+// LO_ISSUER_PRIVATE_KEY), FAUCET_PRIVATE_KEY (or
+// LO_FAUCET_PRIVATE_KEY, optional, fresh wallet gas only),
+// BSC_TESTNET_RPC_URL, SEPOLIA_RPC_URL, LO_E2E_RECORD_PATH. Values
+// never belong in the repo or chat.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -115,45 +159,68 @@ const AMOUNTS = {
   lenderWithdraw: U(1_000),
   incomeThreshold: U(1_000),
   blockedPay: U(6_000),
+  scheduledPay: U(300),
+  epochWithdrawBeforeFinalize: U(500),
+  epochDepositAttempt: U(100),
+  factoringCeiling: U(1_000_000),
+  ceilingLiquidity: U(2_000_000),
+  ceilingInvoiceFace: U(2_000_000),
+  raisedPerPaymentCap: U(3_000_000),
+  raisedWindowCap: U(10_000_000),
+  freshWrap: U(100),
+  freshPay: U(50),
 };
 // Router actual totals recorded into the period before it closes:
-// single 2,000 + batch 1,500 + waterfall gross 2,000 + invoice 1,000.
-const PERIOD_TOTAL_DELTA = U(6_500);
+// single 2,000 + batch 1,500 + waterfall gross 2,000 + invoice 1,000
+// + scheduled 300. Blocked pay clamps to zero and adds nothing. The
+// 2,000,000 ceiling invoice is paid after the close, into the next
+// period, so it is not in this total.
+const PERIOD_TOTAL_DELTA = U(6_800);
+// Drip refill threshold from app/lib/drip.ts
+// (DRIP_REFILL_THRESHOLD_WEI). Replicated, not imported: drip.ts
+// pulls server modules with extensionless imports that Node cannot
+// load from this script. Keep the two values in step.
+const DRIP_REFILL_THRESHOLD_WEI = 2_000_000_000_000_000n; // 0.002 tBNB
+const FRESH_WALLET_GAS_WEI = 200_000_000_000_000n; // 0.0002 tBNB
 
-const ROLE_NAMES = ['contractor', 'contractor2', 'lender', 'auditor', 'verifier'] as const;
+const ROLE_NAMES = ['contractor', 'contractor2', 'lender', 'auditor', 'verifier', 'freshWallet'] as const;
 type RoleName = (typeof ROLE_NAMES)[number];
 // Rough gas unit budgets per role across the whole run, from the local
 // mock table in docs/GAS.md with headroom. The tBNB target is the
 // larger of 0.0003 tBNB and budget times the live gas price, capped
 // so a spiked gas price cannot drain the deployer in one top-up.
 const ROLE_GAS_UNITS: Record<string, bigint> = {
-  contractor: 14_000_000n,
+  contractor: 20_000_000n,
   contractor2: 1_000_000n,
-  lender: 12_000_000n,
+  lender: 16_000_000n,
   auditor: 1_000_000n,
   verifier: 1_000_000n,
-  keeper: 3_000_000n,
+  freshWallet: 2_000_000n,
+  keeper: 4_000_000n,
   issuer: 3_000_000n,
 };
 const MIN_ROLE_WEI = 300_000_000_000_000n; // 0.0003 tBNB
 const MAX_TOPUP_WEI = 20_000_000_000_000_000n; // 0.02 tBNB per role
 
 const STEPS: Array<{ id: string; title: string }> = [
-  { id: 'preflight-and-gas', title: 'Wiring read-back, decrypted baselines, role wallets funded with tBNB' },
+  { id: 'preflight-and-gas', title: 'Wiring read-back incl. router keeper, decrypted baselines, role wallets funded with tBNB except freshWallet' },
   { id: 'fund', title: 'Payer wraps 20,000 test USDT, lender wraps 10,000, balances decrypted back' },
   { id: 'operator-grants', title: 'Operator grants with 7 day expiry: payer to router and factoring, lender to pool and factoring' },
   { id: 'spend-policy', title: 'Payer policy: 5,000 per payment cap, credential required tier 1, cap decrypted back' },
-  { id: 'credentials', title: 'Issuer issues approved tier 2 credentials to both contractors, read back decrypted' },
+  { id: 'credentials', title: 'Issuer issues approved tier 2 credentials to both contractors and freshWallet, read back decrypted' },
   { id: 'single-pay', title: 'Pay 2,000 payer to contractor, contractor balance and running total decrypted' },
   { id: 'batch-pay', title: 'Batch pay 1,000 and 500, both contractor balances decrypted' },
   { id: 'advance', title: 'Lender deposits 5,000, contractor advances 1,500 gross, net and outstanding decrypted' },
   { id: 'repayment-waterfall', title: 'Payer pays 2,000, repayment leg to pool, net to contractor, outstanding to zero' },
   { id: 'invoice', title: 'Invoice 1,000 issued, accepted, 800 advanced, 1,000 paid, 200 residual, closed settled' },
-  { id: 'period-close-finalize', title: 'Keeper closes payer period, public decrypt with proof, finalize, total read back' },
-  { id: 'epoch-close-finalize-claim-withdraw', title: 'Keeper closes epoch, four handles public decrypted, finalize, lender claims fees and withdraws 1,000' },
-  { id: 'auditor-delegate-read-revoke', title: 'Auditor delegated on period totals, decrypts the total, revoked, expiry zero' },
+  { id: 'scheduled-payment', title: 'Schedule 300 to contractor, stranger execute reverts, keeper executes when due, balance up 300 decrypted' },
+  { id: 'blocked-pay', title: 'Pay 6,000 over the 5,000 cap: tx succeeds, contractor, payer and period total decrypted unchanged' },
+  { id: 'period-close-finalize', title: 'Keeper closes payer period, public decrypt with proof, finalize, total read back (delta 6,800)' },
+  { id: 'factoring-ceiling', title: 'Invoice 2,000,000: 1,600,000 advance over the 1,000,000 ceiling clamps to zero, retry zero, payer pays in full, policy raised then restored' },
+  { id: 'epoch-close-finalize-claim-withdraw', title: 'Keeper closes epoch, lender withdraws 500 before finalize, deposit in window reverts, finalize, claim fees, withdraw 1,000' },
+  { id: 'auditor-delegate-read-revoke', title: 'Auditor short expiry grant reads total, expiry passes and read fails, longer grant revoked early and read fails' },
   { id: 'income-proof', title: 'Contractor proves 1,000 threshold, verifier decrypts true' },
-  { id: 'blocked-pay', title: 'Pay 6,000 over the 5,000 cap, contractor delta decrypted and recorded honestly' },
+  { id: 'fresh-wallet', title: 'Fresh wallet funded 0.0002 tBNB, drip threshold checked, wraps 100, payer pays 50, balance decrypts to 150' },
 ];
 
 const tokenAbi = parseAbi([
@@ -177,7 +244,17 @@ const routerAbi = parseAbi([
   'function lastPaymentHandle(address payer, address contractor) view returns (bytes32)',
   'function auditorAccessOf(address payer) view returns (address)',
   'function setAuditorAccess(address auditorAccess)',
+  'function schedule(address contractor, bytes32 amountInput, bytes inputProof, uint64 interval, uint64 firstDue, uint32 executions) returns (uint256)',
+  'function executeScheduled(uint256 scheduleId) returns (uint256)',
+  'function scheduleInfo(uint256 scheduleId) view returns (address payer, address contractor, uint64 interval, uint64 nextDue, uint32 executionsLeft, bool cancelled, bool exists)',
+  'function nextScheduleId() view returns (uint256)',
+  'function keeper() view returns (address)',
   'event Payment(uint256 indexed paymentId, address indexed payer, address indexed contractor)',
+  'event ScheduleCreated(uint256 indexed scheduleId, address indexed payer, address indexed contractor)',
+  'event ScheduleExecuted(uint256 indexed scheduleId, uint256 indexed paymentId)',
+  'error NotPayerOrKeeper()',
+  'error ScheduleNotDue()',
+  'error ScheduleNotActive()',
 ]);
 const policyAbi = parseAbi([
   'function setPolicy(bytes32 perPaymentCapInput, bytes32 windowCapInput, bytes32 reserveFloorInput, bytes32 treasurySnapshotInput, bytes32 requireCredentialInput, bytes32 requiredTierInput, uint64 windowLength, bytes inputProof)',
@@ -216,6 +293,7 @@ const poolAbi = parseAbi([
   'function feeBps() view returns (uint64)',
   'function keeper() view returns (address)',
   'event EpochClosed(uint256 indexed epochId)',
+  'error EpochFinalizationPending()',
 ]);
 const factoringAbi = parseAbi([
   'function deposit(bytes32 amountInput, bytes inputProof)',
@@ -230,6 +308,9 @@ const factoringAbi = parseAbi([
   'function positionHandle(address lender) view returns (bytes32)',
   'function liquidityHandle() view returns (bytes32)',
   'function advanceRateBps() view returns (uint64)',
+  'function ceilingSet() view returns (bool)',
+  'function ceilingHandle() view returns (bytes32)',
+  'function outstandingByContractorHandle(address contractor) view returns (bytes32)',
   'event InvoiceIssued(uint256 indexed invoiceId, address indexed contractor, address indexed payer)',
 ]);
 const periodAbi = parseAbi([
@@ -289,8 +370,8 @@ function printChecklist(): void {
   });
   console.log('');
   console.log('Gate: the real run refuses BSC testnet unless Shay sets LO_ALLOW_TESTNET_E2E=shay-approved himself.');
-  console.log('Env names: DEPLOYER_PRIVATE_KEY, KEEPER_PRIVATE_KEY, ISSUER_PRIVATE_KEY, BSC_TESTNET_RPC_URL, SEPOLIA_RPC_URL.');
-  console.log('Role keys are generated once into ~/.lo-e2e-keys.env (mode 600, outside the repo).');
+  console.log('Env names: DEPLOYER_PRIVATE_KEY, KEEPER_PRIVATE_KEY, ISSUER_PRIVATE_KEY, FAUCET_PRIVATE_KEY (optional), BSC_TESTNET_RPC_URL, SEPOLIA_RPC_URL.');
+  console.log('Role keys are generated once into ~/.lo-e2e-keys.env (mode 600, outside the repo); a later role is appended to the same file.');
   console.log('Progress records to e2e-record.json (gitignored). Passed steps are skipped on rerun.');
   console.log('Run with the keeper service stopped so it cannot close the period or epoch mid-run.');
   console.log('Run: set -a; source ~/.lo-keys.env; set +a');
@@ -411,10 +492,29 @@ async function main(): Promise<void> {
       const match = line.match(/^([A-Z0-9_]+)=(.+)$/);
       if (match) parsed[match[1]] = match[2].trim();
     }
+    const appended: string[] = [];
     for (const role of ROLE_NAMES) {
       const key = parsed[`LO_E2E_${role.toUpperCase()}_PRIVATE_KEY`];
-      if (!key) throw new Error(`${keysPath} exists but has no LO_E2E_${role.toUpperCase()}_PRIVATE_KEY. Refusing to regenerate over it.`);
-      roleWallets[role] = walletFromKey(key.startsWith('0x') ? key : `0x${key}`);
+      if (key) {
+        roleWallets[role] = walletFromKey(key.startsWith('0x') ? key : `0x${key}`);
+      } else if (record.roles[role]) {
+        throw new Error(
+          `${recordPath} names ${role} ${record.roles[role]} but ${keysPath} has no LO_E2E_${role.toUpperCase()}_PRIVATE_KEY. Refusing to regenerate over a recorded role and orphan it.`,
+        );
+      } else {
+        // A role added after the keys file was created, freshWallet:
+        // generate it and append to the same file, mode 600.
+        const freshKey = generatePrivateKey();
+        roleWallets[role] = walletFromKey(freshKey);
+        appended.push(`LO_E2E_${role.toUpperCase()}_PRIVATE_KEY=${freshKey}`);
+      }
+    }
+    if (appended.length > 0) {
+      const existingText = readFileSync(keysPath, 'utf8');
+      const separator = existingText.endsWith('\n') || existingText === '' ? '' : '\n';
+      writeFileSync(keysPath, `${existingText}${separator}${appended.join('\n')}\n`, { mode: 0o600 });
+      chmodSync(keysPath, 0o600);
+      console.log(`Generated ${appended.length} new role wallet(s) and appended to ${keysPath} (mode 600).`);
     }
   } else {
     if (ROLE_NAMES.some((role) => record.roles[role])) {
@@ -516,11 +616,17 @@ async function main(): Promise<void> {
     return receipt;
   }
 
-  async function sendNative(stepId: string, label: string, to: string, value: bigint): Promise<any> {
+  async function sendNative(
+    stepId: string,
+    label: string,
+    to: string,
+    value: bigint,
+    fromWallet: any = payer,
+  ): Promise<any> {
     const existing = record.steps[stepId].transactions.find((entry) => entry.label === label);
     if (existing) return waitSuccess(stepId, label, existing.hash);
-    const hash: string = await payer.sendTransaction({ to, value, chain: viemBscTestnet });
-    record.steps[stepId].transactions.push({ label, hash, from: payerAddress, to });
+    const hash: string = await fromWallet.sendTransaction({ to, value, chain: viemBscTestnet });
+    record.steps[stepId].transactions.push({ label, hash, from: fromWallet.account.address, to });
     save();
     const receipt = await waitSuccess(stepId, label, hash);
     console.log(`  ${label}: ${hash} value ${value} wei gasUsed ${receipt.gasUsed}`);
@@ -529,6 +635,40 @@ async function main(): Promise<void> {
 
   async function read(address: string, abi: unknown, functionName: string, args: unknown[] = []): Promise<any> {
     return pc.readContract({ address, abi, functionName, args });
+  }
+
+  // Assert a call reverts, by simulation only, nothing sent. The
+  // revert message is returned for the record verbatim. A call that
+  // simulates cleanly fails the step plainly.
+  async function expectRevert(args: {
+    label: string;
+    from: string;
+    address: string;
+    abi: unknown;
+    functionName: string;
+    callArgs: unknown[];
+    errorName: string;
+  }): Promise<string> {
+    try {
+      await pc.simulateContract({
+        address: args.address,
+        abi: args.abi,
+        functionName: args.functionName,
+        args: args.callArgs,
+        account: args.from,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const verbatim = message.replace(/\s+/g, ' ').slice(0, 1000);
+      if (!verbatim.includes(args.errorName)) {
+        throw new Error(
+          `${args.label}: reverted, but not with ${args.errorName}. Verbatim revert: ${verbatim}`,
+        );
+      }
+      console.log(`  ${args.label}: reverted as expected (${args.errorName}).`);
+      return verbatim;
+    }
+    throw new Error(`${args.label}: simulated cleanly, expected a ${args.errorName} revert. Nothing was sent for this check.`);
   }
 
   // SDK client exactly as app/lib/fhe.ts and script/probe.ts build it.
@@ -574,14 +714,25 @@ async function main(): Promise<void> {
 
   // User decrypt with a permit per signer, app/lib/fhe.ts shape. The
   // relayer can lag a fresh handle, so failures retry a few times.
+  // Signer is the local account object, not the wallet client: the
+  // SDK viem adapter calls signer.signTypedData({ account: address,
+  // ... }), and a wallet client treats a bare address account as a
+  // JSON-RPC account, which sends eth_signTypedData_v4 to the RPC
+  // and fails on BSC testnet. A privateKeyToAccount local account
+  // signs the same call locally and ignores the address field. The
+  // probe only worked because the Hardhat node answers that RPC.
   async function userDecrypt(args: {
     contractAddress: string;
     handles: string[];
     signer: any;
     delegatorAddress?: string;
+    attempts?: number;
+    retryDelayMs?: number;
   }): Promise<Array<bigint | boolean | string>> {
+    const attempts = args.attempts ?? 5;
+    const retryDelayMs = args.retryDelayMs ?? 10_000;
     let lastError: unknown = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
         const client = await fhe();
         const transportKeyPair = await client.generateTransportKeyPair();
@@ -590,7 +741,7 @@ async function main(): Promise<void> {
           startTimestamp: Math.floor(Date.now() / 1000),
           durationSeconds: 24 * 3600,
           signerAddress: args.signer.account.address,
-          signer: args.signer,
+          signer: args.signer.account,
           delegatorAddress: args.delegatorAddress,
           transportKeyPair,
         });
@@ -603,10 +754,40 @@ async function main(): Promise<void> {
         return normalizeClearValues(values as unknown[]);
       } catch (error) {
         lastError = error;
-        if (attempt < 4) await sleep(10_000);
+        if (attempt < attempts - 1) await sleep(retryDelayMs);
       }
     }
     throw lastError;
+  }
+  // One decrypt attempt with a fresh transport keypair and permit,
+  // for reads that must fail (expired or revoked delegation). No
+  // retries: a retry loop would only blur the failure being proven.
+  async function expectDecryptFails(args: {
+    label: string;
+    contractAddress: string;
+    handle: string;
+    signer: any;
+    delegatorAddress?: string;
+  }): Promise<string> {
+    try {
+      const [value] = await userDecrypt({
+        contractAddress: args.contractAddress,
+        handles: [args.handle],
+        signer: args.signer,
+        delegatorAddress: args.delegatorAddress,
+        attempts: 1,
+      });
+      throw new Error(
+        `${args.label}: decrypt succeeded with a fresh permit and returned ${String(value)}, expected it to fail. ` +
+          'A saved handle staying decryptable after expiry or revocation is a redeploy-deciding finding, recorded as a step failure, not faked as a pass.',
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes('expected it to fail')) throw error;
+      const verbatim = message.replace(/\s+/g, ' ').slice(0, 1000);
+      console.log(`  ${args.label}: decrypt failed as expected.`);
+      return verbatim;
+    }
   }
   async function decrypt64(contractAddress: string, handle: string, signer: any, delegatorAddress?: string): Promise<bigint> {
     if (!handle || handle === ZERO_HANDLE) return 0n;
@@ -737,6 +918,13 @@ async function main(): Promise<void> {
     assertTrue('issuer isIssuer', Boolean(await read(contracts.credentialRegistry, registryAbi, 'isIssuer', [contracts.issuer])));
     const poolKeeper = String(await read(contracts.advancePool, poolAbi, 'keeper'));
     if (!sameAddress(poolKeeper, contracts.keeper)) throw new Error(`AdvancePool keeper reads ${poolKeeper}, expected ${contracts.keeper}.`);
+    const routerKeeper = String(await read(contracts.payrollRouter, routerAbi, 'keeper'));
+    if (!sameAddress(routerKeeper, contracts.keeper)) {
+      throw new Error(
+        `PayrollRouter keeper reads ${routerKeeper}, expected ${contracts.keeper}. The scheduled payment step needs the keeper wired on the router, executeScheduled only accepts the payer or that keeper. Refusing.`,
+      );
+    }
+    assertTrue('factoring ceilingSet', Boolean(await read(contracts.invoiceFactoring, factoringAbi, 'ceilingSet')));
     const auditorOwner = String(await read(contracts.auditorAccess, auditorAbi, 'owner'));
     if (!sameAddress(auditorOwner, payerAddress)) {
       throw new Error(`Deployed AuditorAccess owner is ${auditorOwner}, not the demo payer ${payerAddress}. This run uses the demo payer instance only.`);
@@ -796,11 +984,16 @@ async function main(): Promise<void> {
     const gasPrice: bigint = await pc.getGasPrice();
     const deployerBalance: bigint = await pc.getBalance({ address: payerAddress });
     console.log(`  deployer balance ${deployerBalance} wei, gas price ${gasPrice} wei`);
-    for (const role of ROLE_NAMES) await ensureGas('preflight-and-gas', role, roleWallets[role]);
+    // freshWallet is deliberately not topped up here: its step funds
+    // it with exactly 0.0002 tBNB and checks the drip threshold
+    // against that balance.
+    for (const role of ROLE_NAMES.filter((name) => name !== 'freshWallet')) {
+      await ensureGas('preflight-and-gas', role, roleWallets[role]);
+    }
     await ensureGas('preflight-and-gas', 'keeper', keeper);
     await ensureGas('preflight-and-gas', 'issuer', issuer);
     const afterTopups: bigint = await pc.getBalance({ address: payerAddress });
-    const ownGasReserve = gasPrice * 30_000_000n;
+    const ownGasReserve = gasPrice * 40_000_000n;
     if (afterTopups < ownGasReserve) {
       throw new Error(
         `Deployer holds ${afterTopups} wei after role top-ups, under the ${ownGasReserve} wei reserve estimated for its own pay, batch and invoice calls at the live gas price. Fund the deployer with tBNB and rerun.`,
@@ -890,11 +1083,13 @@ async function main(): Promise<void> {
     };
   });
 
-  // 4. Credentials for both contractors. The batch item check needs
-  // contractor2 credentialed too, or that item clamps to zero.
+  // 4. Credentials for both contractors and freshWallet. The batch
+  // item check needs contractor2 credentialed too, or that item
+  // clamps to zero, and the fresh wallet payment needs freshWallet
+  // credentialed for the same reason.
   await step('credentials', async () => {
     await ensureGas('credentials', 'issuer', issuer);
-    for (const role of ['contractor', 'contractor2'] as const) {
+    for (const role of ['contractor', 'contractor2', 'freshWallet'] as const) {
       const enc = await encrypt(contracts.credentialRegistry, issuer.account.address, [
         { type: 'ebool', value: true },
         { type: 'euint8', value: 2 },
@@ -921,7 +1116,7 @@ async function main(): Promise<void> {
     if (approved !== true) throw new Error(`Contractor approved flag decrypted to ${String(approved)}, expected true.`);
     assertEq('contractor tier', BigInt(tier as bigint), 2n);
     return {
-      detail: 'Both contractors credentialed approved tier 2 by the issuer. Contractor decrypted own flag true and tier 2.',
+      detail: 'Both contractors and freshWallet credentialed approved tier 2 by the issuer. Contractor decrypted own flag true and tier 2.',
       data: { contractorApproved: String(approved), contractorTier: String(tier) },
     };
   });
@@ -1152,7 +1347,165 @@ async function main(): Promise<void> {
     };
   });
 
-  // 10. Period close and finalize. Keeper closes because the demo
+  // 10. Scheduled payment. The payer to router operator grant from
+  // step 2 is what lets the keeper move payer funds at execution;
+  // no separate schedule grant exists in the contract, and expiry of
+  // that grant is how a keeper is stopped. A short grant here would
+  // break every later payer payment, so the existing 7 day grant is
+  // asserted instead. executeScheduled accepts only the payer or the
+  // router keeper and reverts ScheduleNotDue before firstDue, so
+  // firstDue is set about 20 seconds out and the keeper execution
+  // waits for the chain clock. The stranger check runs by simulation
+  // only, nothing sent, and the authorization check fires before the
+  // due check in the contract, so it reverts NotPayerOrKeeper at any
+  // time.
+  await step('scheduled-payment', async () => {
+    await ensureGas('scheduled-payment', 'keeper', keeper);
+    await ensureGas('scheduled-payment', 'auditor', roleWallets.auditor);
+    assertTrue(
+      'payer to router operator grant live for scheduled execution',
+      Boolean(await read(contracts.token, tokenAbi, 'isOperator', [payerAddress, contracts.payrollRouter])),
+    );
+    const scheduleId = BigInt(await recorded('scheduled-payment', 'scheduleId', async () =>
+      String(await read(contracts.payrollRouter, routerAbi, 'nextScheduleId')),
+    ));
+    const firstDue = BigInt(await recorded('scheduled-payment', 'firstDue', async () => {
+      const block = await pc.getBlock();
+      return String(Number(block.timestamp) + 20);
+    }));
+    const before = BigInt(await recorded('scheduled-payment', 'contractorBefore', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    const enc = await encrypt64(contracts.payrollRouter, payerAddress, AMOUNTS.scheduledPay);
+    const createReceipt = await send('scheduled-payment', 'schedule:create', payer, contracts.payrollRouter, routerAbi, 'schedule', [
+      addr('contractor'),
+      enc.handle,
+      enc.inputProof,
+      3600n,
+      firstDue,
+      1,
+    ]);
+    const eventId = eventArg(createReceipt, contracts.payrollRouter, routerAbi, 'ScheduleCreated', 'scheduleId');
+    if (eventId !== null && eventId !== scheduleId) {
+      throw new Error(`ScheduleCreated event id ${eventId} does not match recorded next id ${scheduleId}. Another schedule landed in between.`);
+    }
+    let info: any = await read(contracts.payrollRouter, routerAbi, 'scheduleInfo', [scheduleId]);
+    if (!sameAddress(String(info[0]), payerAddress) || !sameAddress(String(info[1]), addr('contractor'))) {
+      throw new Error(`Schedule parties read ${info[0]} and ${info[1]}, expected payer and contractor.`);
+    }
+    assertEq('schedule firstDue', BigInt(info[3]), firstDue);
+    assertEq('schedule executionsLeft before execute', BigInt(info[4]), 1n);
+    assertTrue('schedule exists', Boolean(info[6]));
+
+    // Recorded once: after the keeper executes, the schedule is
+    // inactive and the contract checks that before authorization,
+    // so re-simulating on a rerun would revert ScheduleNotActive
+    // instead and mask the proven NotPayerOrKeeper.
+    const strangerRevert = await recorded('scheduled-payment', 'strangerExecuteRevert', async () =>
+      expectRevert({
+        label: 'stranger executeScheduled',
+        from: addr('auditor'),
+        address: contracts.payrollRouter,
+        abi: routerAbi,
+        functionName: 'executeScheduled',
+        callArgs: [scheduleId],
+        errorName: 'NotPayerOrKeeper',
+      }),
+    );
+
+    // Wait for the chain clock to reach firstDue, then keeper fires.
+    for (let waited = 0; ; waited += 3) {
+      const block = await pc.getBlock();
+      if (BigInt(block.timestamp) >= firstDue) break;
+      if (waited > 180) throw new Error(`Chain timestamp ${block.timestamp} never reached schedule firstDue ${firstDue}.`);
+      await sleep(3_000);
+    }
+    const executeReceipt = await send('scheduled-payment', 'schedule:keeper-execute', keeper, contracts.payrollRouter, routerAbi, 'executeScheduled', [
+      scheduleId,
+    ]);
+    const after = await tokenBalance(roleWallets.contractor);
+    assertEq('contractor balance after scheduled pay', after, before + AMOUNTS.scheduledPay);
+    info = await read(contracts.payrollRouter, routerAbi, 'scheduleInfo', [scheduleId]);
+    assertEq('schedule executionsLeft after execute', BigInt(info[4]), 0n);
+    const totalHandle = await read(contracts.payrollRouter, routerAbi, 'runningTotalHandle', [payerAddress, addr('contractor')]);
+    const runningTotal = await decrypt64(contracts.payrollRouter, String(totalHandle), payer);
+    return {
+      detail:
+        `Scheduled 300 to contractor, due ${firstDue}. Stranger executeScheduled reverted NotPayerOrKeeper (simulation only). ` +
+        `Keeper executed at or after due, contractor balance decrypted ${before} to ${after}, running total ${runningTotal} micro units, executions left zero.`,
+      data: {
+        scheduleId: String(scheduleId),
+        firstDue: String(firstDue),
+        contractorBefore: String(before),
+        contractorAfter: String(after),
+        runningTotal: String(runningTotal),
+        strangerExecuteRevert: strangerRevert,
+        executeHash: String(executeReceipt.transactionHash),
+      },
+    };
+  });
+
+  // 11. Blocked pay over the per payment cap, before the period
+  // closes so the open period total can be decrypted either side.
+  // Payer balance covers 6,000, window and reserve caps are large,
+  // credential is valid, so the per payment cap is the binding
+  // constraint. Contract design: select clamps the whole payment to
+  // zero, it does not pay the cap, and the transaction succeeds with
+  // a normal looking receipt. If it reverts instead, send() throws
+  // at simulation or receipt and this step fails plainly.
+  await step('blocked-pay', async () => {
+    const periodId = BigInt(await read(contracts.periodTotals, periodAbi, 'currentPeriodOf', [payerAddress]));
+    const before = BigInt(await recorded('blocked-pay', 'contractorBefore', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    const payerBefore = BigInt(await recorded('blocked-pay', 'payerBefore', async () =>
+      String(await tokenBalance(payer)),
+    ));
+    const periodBefore = BigInt(await recorded('blocked-pay', 'periodTotalBefore', async () => {
+      const handle = await read(contracts.periodTotals, periodAbi, 'totalHandle', [payerAddress, periodId]);
+      return String(await decrypt64(contracts.periodTotals, String(handle), payer));
+    }));
+    if (payerBefore < AMOUNTS.blockedPay) {
+      throw new Error(`Payer balance ${payerBefore} micro units cannot cover the 6,000 blocked pay, so balance would bind instead of policy. Refusing to record a misleading blocked case.`);
+    }
+    const enc = await encrypt64(contracts.payrollRouter, payerAddress, AMOUNTS.blockedPay);
+    const receipt = await send('blocked-pay', 'pay:blocked-over-cap', payer, contracts.payrollRouter, routerAbi, 'pay', [
+      addr('contractor'),
+      enc.handle,
+      enc.inputProof,
+    ]);
+    const after = await tokenBalance(roleWallets.contractor);
+    const payerAfter = await tokenBalance(payer);
+    const periodHandle = await read(contracts.periodTotals, periodAbi, 'totalHandle', [payerAddress, periodId]);
+    const periodAfter = await decrypt64(contracts.periodTotals, String(periodHandle), payer);
+    const lastHandle = await read(contracts.payrollRouter, routerAbi, 'lastPaymentHandle', [payerAddress, addr('contractor')]);
+    const lastPayment = await decrypt64(contracts.payrollRouter, String(lastHandle), payer);
+    assertEq('blocked pay contractor balance unchanged', after, before);
+    assertEq('blocked pay payer balance unchanged', payerAfter, payerBefore);
+    assertEq('blocked pay period total unchanged', periodAfter, periodBefore);
+    assertEq('blocked pay last payment handle', lastPayment, 0n);
+    return {
+      detail:
+        `Paid 6,000 against the 5,000 per payment cap with payer balance ${payerBefore} micro units covering it. Transaction ${receipt.transactionHash} succeeded. ` +
+        `Contractor balance decrypted unchanged at ${after}, payer unchanged at ${payerAfter}, open period ${periodId} total unchanged at ${periodAfter}, ` +
+        `last payment ${lastPayment}: the payment clamped to zero, not to the cap, with a normal looking transaction.`,
+      data: {
+        contractorBefore: String(before),
+        contractorAfter: String(after),
+        contractorDelta: String(after - before),
+        payerBefore: String(payerBefore),
+        payerAfter: String(payerAfter),
+        periodId: String(periodId),
+        periodTotalBefore: String(periodBefore),
+        periodTotalAfter: String(periodAfter),
+        lastPayment: String(lastPayment),
+        hash: String(receipt.transactionHash),
+        behavior: 'clamp-to-zero-tx-succeeds',
+      },
+    };
+  });
+
+  // 12. Period close and finalize. Keeper closes because the demo
   // payer opted in at deploy; payer closes if that opt-in is off.
   await step('period-close-finalize', async () => {
     const periodId = BigInt(await recorded('period-close-finalize', 'periodId', async () =>
@@ -1194,7 +1547,219 @@ async function main(): Promise<void> {
     };
   });
 
-  // 11. Epoch close, finalize, claim, withdraw.
+  // 13. Factoring ceiling. Runs after the period close on purpose:
+  // payInvoice passes the spend policy and records into the period
+  // total, so paying a 2,000,000 invoice here lands in the next
+  // period and needs the per payment cap raised first, while the
+  // blocked step already proved the 5,000 cap. The ceiling is all
+  // or nothing in the contract, not a partial clamp: an advance
+  // that does not fit under the per-contractor ceiling clamps to
+  // zero, marks the invoice Advanced, and stays retryable because
+  // the retry gate is outstanding still being zero. That is the
+  // documented behavior asserted here, decrypted at each leg. If
+  // Shay expected a partial advance up to the ceiling, this step
+  // passing is the evidence that a redeploy would be needed.
+  await step('factoring-ceiling', async () => {
+    await ensureGas('factoring-ceiling', 'lender', roleWallets.lender);
+    await ensureGas('factoring-ceiling', 'contractor', roleWallets.contractor);
+    const ceiling = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'ceilingHandle')),
+      payer,
+    );
+    assertEq('factoring per-contractor ceiling decrypted by owner', ceiling, AMOUNTS.factoringCeiling);
+    const rateBps = await baseline('advanceRateBps');
+    const expectedAdvance = bpsOf(AMOUNTS.ceilingInvoiceFace, rateBps);
+    if (expectedAdvance <= ceiling) {
+      throw new Error(
+        `Advance ${expectedAdvance} micro units at ${rateBps} bps does not exceed the ceiling ${ceiling}, so this step would not test the ceiling. Refusing.`,
+      );
+    }
+    assertTrue(
+      'lender to factoring operator grant live',
+      Boolean(await read(contracts.token, tokenAbi, 'isOperator', [addr('lender'), contracts.invoiceFactoring])),
+    );
+    assertTrue(
+      'payer to router operator grant live',
+      Boolean(await read(contracts.token, tokenAbi, 'isOperator', [payerAddress, contracts.payrollRouter])),
+    );
+    // Lender funds 2,000,000 of factoring liquidity, test money.
+    for (const [label, wallet, amount] of [
+      ['lender', roleWallets.lender, AMOUNTS.ceilingLiquidity],
+    ] as const) {
+      await send('factoring-ceiling', `ceiling:${label}-mint`, wallet, underlying, underlyingAbi, 'mint', [wallet.account.address, amount]);
+      await send('factoring-ceiling', `ceiling:${label}-approve`, wallet, underlying, underlyingAbi, 'approve', [contracts.token, amount]);
+      await send('factoring-ceiling', `ceiling:${label}-wrap`, wallet, contracts.token, tokenAbi, 'wrap', [wallet.account.address, amount]);
+    }
+    const depositEnc = await encrypt64(contracts.invoiceFactoring, addr('lender'), AMOUNTS.ceilingLiquidity);
+    await send('factoring-ceiling', 'ceiling:lender-deposit', roleWallets.lender, contracts.invoiceFactoring, factoringAbi, 'deposit', [
+      depositEnc.handle,
+      depositEnc.inputProof,
+    ]);
+    const position = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'positionHandle', [addr('lender')])),
+      roleWallets.lender,
+    );
+    assertEq('lender factoring position after ceiling deposit', position, AMOUNTS.factoringDeposit + AMOUNTS.ceilingLiquidity);
+    const liquidity = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'liquidityHandle')),
+      payer,
+    );
+    if (liquidity < expectedAdvance) {
+      throw new Error(`Factoring liquidity ${liquidity} micro units is under the ${expectedAdvance} advance, so liquidity would bind instead of the ceiling. Refusing a misleading ceiling case.`);
+    }
+
+    const invoiceId = BigInt(await recorded('factoring-ceiling', 'invoiceId', async () =>
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'nextInvoiceId')),
+    ));
+    const dueDate = BigInt(await recorded('factoring-ceiling', 'dueDate', async () => {
+      const block = await pc.getBlock();
+      return String(Number(block.timestamp) + 7 * 24 * 3600);
+    }));
+    const issueEnc = await encrypt64(contracts.invoiceFactoring, addr('contractor'), AMOUNTS.ceilingInvoiceFace);
+    const issueReceipt = await send('factoring-ceiling', 'ceiling:invoice-issue', roleWallets.contractor, contracts.invoiceFactoring, factoringAbi, 'issueInvoice', [
+      payerAddress,
+      issueEnc.handle,
+      dueDate,
+      issueEnc.inputProof,
+    ]);
+    const eventId = eventArg(issueReceipt, contracts.invoiceFactoring, factoringAbi, 'InvoiceIssued', 'invoiceId');
+    if (eventId !== null && eventId !== invoiceId) {
+      throw new Error(`InvoiceIssued event id ${eventId} does not match recorded next id ${invoiceId}. Another invoice landed in between.`);
+    }
+    await send('factoring-ceiling', 'ceiling:invoice-accept', payer, contracts.invoiceFactoring, factoringAbi, 'acceptInvoice', [invoiceId]);
+
+    const beforeAdvance = BigInt(await recorded('factoring-ceiling', 'contractorBeforeAdvance', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    const advanceReceipt = await send('factoring-ceiling', 'ceiling:advance-over-ceiling', roleWallets.contractor, contracts.invoiceFactoring, factoringAbi, 'advanceAgainstInvoice', [invoiceId]);
+    const afterAdvance = BigInt(await recorded('factoring-ceiling', 'contractorAfterAdvance', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    assertEq('contractor balance after over-ceiling advance attempt', afterAdvance, beforeAdvance);
+    let outstanding = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'advanceOutstandingHandle', [invoiceId])),
+      roleWallets.contractor,
+    );
+    assertEq('ceiling invoice outstanding after advance attempt', outstanding, 0n);
+    const contractorOutstanding = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'outstandingByContractorHandle', [addr('contractor')])),
+      roleWallets.contractor,
+    );
+    assertEq('contractor aggregate factoring outstanding', contractorOutstanding, 0n);
+    let info: any = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceInfo', [invoiceId]);
+    assertEq('ceiling invoice status after advance attempt', BigInt(info[3]), 1n);
+    let flags: any = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceFlags', [invoiceId]);
+    assertTrue('ceiling invoice payerAccepted flag', Boolean(flags[0]));
+    if (Boolean(flags[1])) throw new Error('Ceiling invoice settlementStarted is true before any settlement payment.');
+
+    // Retry gate: the same call again. Documented behavior is zero
+    // again while the advance still does not fit, invoice still
+    // Advanced and unsettled, so still retryable later.
+    const retryReceipt = await send('factoring-ceiling', 'ceiling:advance-retry', roleWallets.contractor, contracts.invoiceFactoring, factoringAbi, 'advanceAgainstInvoice', [invoiceId]);
+    const afterRetry = BigInt(await recorded('factoring-ceiling', 'contractorAfterRetry', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    assertEq('contractor balance after advance retry', afterRetry, beforeAdvance);
+    outstanding = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'advanceOutstandingHandle', [invoiceId])),
+      roleWallets.contractor,
+    );
+    assertEq('ceiling invoice outstanding after retry', outstanding, 0n);
+    info = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceInfo', [invoiceId]);
+    assertEq('ceiling invoice status after retry, still retryable', BigInt(info[3]), 1n);
+    flags = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceFlags', [invoiceId]);
+    if (Boolean(flags[1])) throw new Error('Ceiling invoice settlementStarted is true after retry, so it would no longer be retryable.');
+
+    // Raise the policy so the 2,000,000 payInvoice passes: per
+    // payment cap, window cap and treasury snapshot all have to
+    // cover spent-in-window plus 2,000,000.
+    async function setPayerPolicy(label: string, perPaymentCap: bigint): Promise<bigint> {
+      const enc = await encrypt(contracts.spendPolicy, payerAddress, [
+        { type: 'euint64', value: perPaymentCap },
+        { type: 'euint64', value: AMOUNTS.raisedWindowCap },
+        { type: 'euint64', value: 0n },
+        { type: 'euint64', value: AMOUNTS.raisedWindowCap },
+        { type: 'ebool', value: true },
+        { type: 'euint8', value: 1 },
+      ]);
+      await send('factoring-ceiling', label, payer, contracts.spendPolicy, policyAbi, 'setPolicy', [
+        ...enc.encryptedValues,
+        30n * 24n * 3600n,
+        enc.inputProof,
+      ]);
+      const handles: any = await read(contracts.spendPolicy, policyAbi, 'policyHandles', [payerAddress]);
+      const cap = await decrypt64(contracts.spendPolicy, String(handles[0]), payer);
+      assertEq(`per payment cap after ${label}`, cap, perPaymentCap);
+      return cap;
+    }
+    const raisedCap = await setPayerPolicy('ceiling:policy-raise', AMOUNTS.raisedPerPaymentCap);
+
+    // Payer funds and pays the invoice in full. Outstanding is
+    // zero, so the whole 2,000,000 is residual to the contractor.
+    await send('factoring-ceiling', 'ceiling:payer-mint', payer, underlying, underlyingAbi, 'mint', [payerAddress, AMOUNTS.ceilingInvoiceFace]);
+    await send('factoring-ceiling', 'ceiling:payer-approve', payer, underlying, underlyingAbi, 'approve', [contracts.token, AMOUNTS.ceilingInvoiceFace]);
+    await send('factoring-ceiling', 'ceiling:payer-wrap', payer, contracts.token, tokenAbi, 'wrap', [payerAddress, AMOUNTS.ceilingInvoiceFace]);
+    const beforePay = BigInt(await recorded('factoring-ceiling', 'contractorBeforePay', async () =>
+      String(await tokenBalance(roleWallets.contractor)),
+    ));
+    const payEnc = await encrypt64(contracts.payrollRouter, payerAddress, AMOUNTS.ceilingInvoiceFace);
+    await send('factoring-ceiling', 'ceiling:invoice-pay', payer, contracts.payrollRouter, routerAbi, 'payInvoice', [
+      invoiceId,
+      payEnc.handle,
+      payEnc.inputProof,
+    ]);
+    const afterPay = await tokenBalance(roleWallets.contractor);
+    assertEq('contractor residual after ceiling invoice pay', afterPay, beforePay + AMOUNTS.ceilingInvoiceFace);
+    outstanding = await decrypt64(
+      contracts.invoiceFactoring,
+      String(await read(contracts.invoiceFactoring, factoringAbi, 'advanceOutstandingHandle', [invoiceId])),
+      roleWallets.contractor,
+    );
+    assertEq('ceiling invoice outstanding after settle', outstanding, 0n);
+    flags = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceFlags', [invoiceId]);
+    assertTrue('ceiling invoice settlementStarted after pay', Boolean(flags[1]));
+
+    await send('factoring-ceiling', 'ceiling:close-contractor', roleWallets.contractor, contracts.invoiceFactoring, factoringAbi, 'closeInvoice', [invoiceId]);
+    await send('factoring-ceiling', 'ceiling:close-payer', payer, contracts.invoiceFactoring, factoringAbi, 'closeInvoice', [invoiceId]);
+    info = await read(contracts.invoiceFactoring, factoringAbi, 'invoiceInfo', [invoiceId]);
+    assertEq('ceiling invoice status after both close', BigInt(info[3]), 2n);
+
+    // Restore the 5,000 per payment cap. Window cap and snapshot
+    // stay at 10,000,000: spent-in-window is preserved across
+    // policy edits and is now about 2,006,800, so restoring the
+    // 1,000,000 window would clamp the fresh wallet payment.
+    const restoredCap = await setPayerPolicy('ceiling:policy-restore', AMOUNTS.perPaymentCap);
+    return {
+      detail:
+        `Ceiling decrypted ${ceiling} micro units. Invoice ${invoiceId} face 2,000,000, advance at ${rateBps} bps would be ${expectedAdvance}, above the ceiling: ` +
+        `advance transaction ${advanceReceipt.transactionHash} succeeded and paid zero, outstanding decrypted zero, retry ${retryReceipt.transactionHash} also paid zero with the invoice still Advanced and unsettled, so still retryable. ` +
+        `All or nothing, no partial clamp to the ceiling. Policy cap raised to ${raisedCap}, payer paid 2,000,000 through the router, full residual landed, outstanding zero, both closed Settled, policy cap restored to ${restoredCap} with window left raised.`,
+      data: {
+        ceiling: String(ceiling),
+        invoiceId: String(invoiceId),
+        expectedAdvance: String(expectedAdvance),
+        lenderPosition: String(position),
+        factoringLiquidity: String(liquidity),
+        contractorBeforeAdvance: String(beforeAdvance),
+        contractorAfterAdvance: String(afterAdvance),
+        contractorAfterRetry: String(afterRetry),
+        contractorAfterPay: String(afterPay),
+        outstandingAfterSettle: String(outstanding),
+        raisedPerPaymentCap: String(raisedCap),
+        restoredPerPaymentCap: String(restoredCap),
+        behavior: 'all-or-nothing-clamp-to-zero-retryable',
+      },
+    };
+  });
+
+  // 14. Epoch window: close, withdraw before finalize, deposit in
+  // the window reverts, finalize, claim, withdraw.
   await step('epoch-close-finalize-claim-withdraw', async () => {
     await ensureGas('epoch-close-finalize-claim-withdraw', 'keeper', keeper);
     await ensureGas('epoch-close-finalize-claim-withdraw', 'lender', roleWallets.lender);
@@ -1205,6 +1770,63 @@ async function main(): Promise<void> {
     const eventId = eventArg(closeReceipt, contracts.advancePool, poolAbi, 'EpochClosed', 'epochId');
     if (eventId !== null && eventId !== epochId) {
       throw new Error(`EpochClosed event id ${eventId} does not match recorded epoch ${epochId}. A live keeper may have closed first.`);
+    }
+    // Window between close and finalize: withdraw stays open,
+    // deposit reverts EpochFinalizationPending. The snapshot handles
+    // were fixed at close, so the withdraw does not change the
+    // epoch totals asserted below, but it does shrink the position
+    // the fee claim settles on, forfeiting that share of this
+    // epoch fees by design. On a rerun after finalize already
+    // landed, the window is gone, so the recorded window evidence
+    // is required instead of re-simulating a deposit that would
+    // now succeed.
+    const epochData = record.steps['epoch-close-finalize-claim-withdraw'].data;
+    const infoAtWindow: any = await read(contracts.advancePool, poolAbi, 'epochInfo', [epochId]);
+    let depositRevert = epochData.depositInWindowRevert ?? '';
+    if (!Boolean(infoAtWindow[1])) {
+      const lenderBeforeWindow = BigInt(await recorded('epoch-close-finalize-claim-withdraw', 'lenderBeforeWindowWithdraw', async () =>
+        String(await tokenBalance(roleWallets.lender)),
+      ));
+      const windowWithdrawEnc = await encrypt64(contracts.advancePool, addr('lender'), AMOUNTS.epochWithdrawBeforeFinalize);
+      await send('epoch-close-finalize-claim-withdraw', 'pool:withdraw-before-finalize', roleWallets.lender, contracts.advancePool, poolAbi, 'withdraw', [
+        windowWithdrawEnc.handle,
+        windowWithdrawEnc.inputProof,
+      ]);
+      const lenderAfterWindow = BigInt(await recorded('epoch-close-finalize-claim-withdraw', 'lenderAfterWindowWithdraw', async () =>
+        String(await tokenBalance(roleWallets.lender)),
+      ));
+      assertEq('lender withdraw before finalize delta', lenderAfterWindow, lenderBeforeWindow + AMOUNTS.epochWithdrawBeforeFinalize);
+      const positionInWindow = await decrypt64(
+        contracts.advancePool,
+        String(await read(contracts.advancePool, poolAbi, 'positionHandle', [addr('lender')])),
+        roleWallets.lender,
+      );
+      assertEq('lender position in epoch window', positionInWindow, AMOUNTS.poolDeposit - AMOUNTS.epochWithdrawBeforeFinalize);
+      setData('epoch-close-finalize-claim-withdraw', 'lenderPositionInWindow', String(positionInWindow));
+      // Deposit would otherwise succeed: operator grant live and
+      // lender balance covers the 100 attempt.
+      assertTrue(
+        'lender to pool operator grant live for deposit attempt',
+        Boolean(await read(contracts.token, tokenAbi, 'isOperator', [addr('lender'), contracts.advancePool])),
+      );
+      if (lenderAfterWindow < AMOUNTS.epochDepositAttempt) {
+        throw new Error(`Lender balance ${lenderAfterWindow} micro units cannot cover the 100 deposit attempt, so balance would bind instead of the epoch window. Refusing a misleading case.`);
+      }
+      const depositEnc = await encrypt64(contracts.advancePool, addr('lender'), AMOUNTS.epochDepositAttempt);
+      depositRevert = await expectRevert({
+        label: 'lender deposit in epoch window',
+        from: addr('lender'),
+        address: contracts.advancePool,
+        abi: poolAbi,
+        functionName: 'deposit',
+        callArgs: [depositEnc.handle, depositEnc.inputProof],
+        errorName: 'EpochFinalizationPending',
+      });
+      setData('epoch-close-finalize-claim-withdraw', 'depositInWindowRevert', depositRevert);
+    } else if (!depositRevert || !epochData.lenderPositionInWindow) {
+      throw new Error(
+        `Epoch ${epochId} is already finalized but no window withdraw and deposit revert were recorded. The window checks cannot be proven after the fact. Refusing to fake them.`,
+      );
     }
     const handles: any = await read(contracts.advancePool, poolAbi, 'epochHandles', [epochId]);
     const decrypted = await publicDecryptWithProof(handles.map((handle: unknown) => String(handle)));
@@ -1242,11 +1864,18 @@ async function main(): Promise<void> {
     const claimed = afterClaim - beforeClaim;
     if (claimed <= 0n) throw new Error(`Fee claim paid ${claimed} micro units, expected a positive share of the ${fee} fee.`);
     // Exact share only when this lender was the whole pool and no
-    // earlier fees were waiting. Otherwise the pro-rata share is
-    // recorded as observed, with pending fees decrypted either way.
+    // earlier fees were waiting. The claim settles on the position
+    // after the 500 window withdraw, 4,500 of the 5,000 deposited
+    // at close, so the sole lender earns that share of the fee
+    // through the fee index and the rest stays in the reserve.
+    // Otherwise the pro-rata share is recorded as observed, with
+    // pending fees decrypted either way.
     const soleLender =
       (await baseline('baselinePoolDeposited')) === 0n && (await baseline('baselinePoolAccruedFees')) === 0n;
-    if (soleLender) assertEq('fee claim as sole lender', claimed, fee);
+    const positionAtClaim = AMOUNTS.poolDeposit - AMOUNTS.epochWithdrawBeforeFinalize;
+    const feeIndexIncrement = deposited > 0n ? (fee * 1_000_000_000_000n) / deposited : 0n;
+    const expectedEarned = (positionAtClaim * feeIndexIncrement) / 1_000_000_000_000n;
+    if (soleLender) assertEq('fee claim as sole lender on reduced position', claimed, expectedEarned);
     const pendingAfterHandle = await read(contracts.advancePool, poolAbi, 'pendingFeesHandle', [addr('lender')]);
     const pendingAfter = await decrypt64(contracts.advancePool, String(pendingAfterHandle), roleWallets.lender);
 
@@ -1262,19 +1891,27 @@ async function main(): Promise<void> {
     assertEq('lender withdraw delta', afterWithdraw, beforeWithdraw + AMOUNTS.lenderWithdraw);
     const positionHandle = await read(contracts.advancePool, poolAbi, 'positionHandle', [addr('lender')]);
     const position = await decrypt64(contracts.advancePool, String(positionHandle), roleWallets.lender);
-    assertEq('lender position after withdraw', position, AMOUNTS.poolDeposit - AMOUNTS.lenderWithdraw);
+    assertEq(
+      'lender position after withdraw',
+      position,
+      AMOUNTS.poolDeposit - AMOUNTS.epochWithdrawBeforeFinalize - AMOUNTS.lenderWithdraw,
+    );
     return {
       detail:
-        `Epoch ${epochId} closed by keeper and finalized: outstanding ${outstanding}, deposited ${deposited}, liquidity ${liquidity}, ` +
-        `accrued fees ${accruedFees} micro units. Lender claimed ${claimed} in fees (pending decrypted ${pendingBefore} before, ${pendingAfter} after), ` +
-        `withdrew 1,000, position decrypted ${position}.`,
+        `Epoch ${epochId} closed by keeper. Lender withdrew 500 before finalize and it succeeded, position decrypted ${positionAtClaim}, ` +
+        `a 100 deposit in the window reverted EpochFinalizationPending (simulation only). Finalized snapshot: outstanding ${outstanding}, deposited ${deposited}, liquidity ${liquidity}, ` +
+        `accrued fees ${accruedFees} micro units. Lender claimed ${claimed} in fees on the reduced position (pending decrypted ${pendingBefore} before, ${pendingAfter} after), ` +
+        `withdrew 1,000 more, position decrypted ${position}.`,
       data: {
         epochId: String(epochId),
         epochOutstanding: String(outstanding),
         epochDeposited: String(deposited),
         epochLiquidity: String(liquidity),
         epochAccruedFees: String(accruedFees),
+        withdrawBeforeFinalize: String(AMOUNTS.epochWithdrawBeforeFinalize),
+        depositInWindowRevert: depositRevert,
         claimedFees: String(claimed),
+        expectedEarnedSoleLender: String(expectedEarned),
         pendingFeesBeforeClaim: String(pendingBefore),
         pendingFeesAfterClaim: String(pendingAfter),
         lenderAfterWithdraw: String(afterWithdraw),
@@ -1283,11 +1920,23 @@ async function main(): Promise<void> {
     };
   });
 
-  // 12. Auditor delegation on the deployed demo AuditorAccess, which
+  // 15. Auditor delegation on the deployed demo AuditorAccess, which
   // the deploy stage registered for the demo payer on router, policy
   // and period totals. Registration is checked and repaired if needed.
   // The delegator is the AuditorAccess contract, the delegate is the
   // auditor wallet, the context contract is PeriodTotals.
+  // Two grants are proven. First a short expiry, 90 seconds, long
+  // enough for one delegated decrypt and short enough to wait out:
+  // the auditor reads the period total, the chain clock passes the
+  // expiry, expiryOf reads zero or a past timestamp, and a fresh
+  // transport keypair and permit read must fail. AuditorAccess
+  // documents that expiry and revocation are enforced by the ACL
+  // including for handles already seen, so a successful read after
+  // expiry would be a redeploy-deciding finding and fails the step
+  // plainly rather than being recorded as a pass. Then a 24 hour
+  // grant, read succeeds, revoke early, expiryOf zero, fresh read
+  // fails. The ACL allows one delegate or revoke per block per
+  // tuple, so each grant change waits for the next block.
   await step('auditor-delegate-read-revoke', async () => {
     for (const [label, address, abi] of [
       ['router', contracts.payrollRouter, routerAbi],
@@ -1305,50 +1954,142 @@ async function main(): Promise<void> {
         throw new Error(`AuditorAccess registration on ${label} reads ${after}, expected ${contracts.auditorAccess}.`);
       }
     }
-    const expiry = BigInt(await recorded('auditor-delegate-read-revoke', 'delegateExpiry', async () => {
+    const periodId = BigInt(record.steps['period-close-finalize'].data.periodId);
+    const publicTotal = BigInt(record.steps['period-close-finalize'].data.publicTotal);
+    const handle = String(await read(contracts.periodTotals, periodAbi, 'totalHandle', [payerAddress, periodId]));
+    const data = record.steps['auditor-delegate-read-revoke'].data;
+
+    async function delegateAuditor(label: string, expiry: bigint): Promise<void> {
+      const currentExpiry = BigInt(
+        await read(contracts.auditorAccess, auditorAbi, 'expiryOf', [addr('auditor'), contracts.periodTotals]),
+      );
+      if (currentExpiry !== expiry) {
+        const receipt = await send('auditor-delegate-read-revoke', label, payer, contracts.auditorAccess, auditorAbi, 'delegate', [
+          addr('auditor'),
+          contracts.periodTotals,
+          expiry,
+        ]);
+        await waitNextBlock(BigInt(receipt.blockNumber));
+      }
+      assertEq(
+        `auditor expiry after ${label}`,
+        BigInt(await read(contracts.auditorAccess, auditorAbi, 'expiryOf', [addr('auditor'), contracts.periodTotals])),
+        expiry,
+      );
+    }
+    async function auditorReadTotal(attempts: number): Promise<bigint> {
+      const [value] = await userDecrypt({
+        contractAddress: contracts.periodTotals,
+        handles: [handle],
+        signer: roleWallets.auditor,
+        delegatorAddress: contracts.auditorAccess,
+        attempts,
+        retryDelayMs: 5_000,
+      });
+      return BigInt(value as bigint);
+    }
+
+    // Short grant. On a rerun after the short read was recorded,
+    // the recorded expiry may already be past: skip straight to
+    // the expiry wait and failure read. If the expiry passed
+    // before the read landed, grant a fresh short expiry instead
+    // of delegating to a past timestamp, which would revert.
+    let shortExpiry = data.shortDelegateExpiry ? BigInt(data.shortDelegateExpiry) : 0n;
+    if (!data.shortReadPeriodTotal) {
       const block = await pc.getBlock();
-      return String(Number(block.timestamp) + 24 * 3600);
-    }));
-    const currentExpiry = BigInt(
+      if (shortExpiry <= BigInt(block.timestamp) + 30n) {
+        shortExpiry = BigInt(block.timestamp) + 90n;
+        setData('auditor-delegate-read-revoke', 'shortDelegateExpiry', String(shortExpiry));
+      }
+      await delegateAuditor(`auditor:delegate-short:${shortExpiry}`, shortExpiry);
+      const shortRead = await auditorReadTotal(3);
+      assertEq('auditor short grant period total', shortRead, publicTotal);
+      setData('auditor-delegate-read-revoke', 'shortReadPeriodTotal', String(shortRead));
+    }
+    // Wait for the chain clock to pass the short expiry.
+    for (let waited = 0; ; waited += 5) {
+      const block = await pc.getBlock();
+      if (BigInt(block.timestamp) > shortExpiry) break;
+      if (waited > 300) throw new Error(`Chain timestamp ${block.timestamp} never passed auditor short expiry ${shortExpiry}.`);
+      console.log(`  waiting for auditor short expiry ${shortExpiry}, chain timestamp ${block.timestamp}`);
+      await sleep(5_000);
+    }
+    const expiryAfterShort = BigInt(
       await read(contracts.auditorAccess, auditorAbi, 'expiryOf', [addr('auditor'), contracts.periodTotals]),
     );
-    let delegateReceipt: any = null;
-    if (currentExpiry !== expiry) {
-      delegateReceipt = await send('auditor-delegate-read-revoke', 'auditor:delegate-period', payer, contracts.auditorAccess, auditorAbi, 'delegate', [
-        addr('auditor'),
-        contracts.periodTotals,
-        expiry,
-      ]);
+    const nowBlock = await pc.getBlock();
+    if (expiryAfterShort !== 0n && expiryAfterShort > BigInt(nowBlock.timestamp)) {
+      throw new Error(`Auditor expiryOf reads ${expiryAfterShort} after the short grant expired at ${shortExpiry}, chain timestamp ${nowBlock.timestamp}.`);
     }
-    assertEq(
-      'auditor expiry after delegate',
-      BigInt(await read(contracts.auditorAccess, auditorAbi, 'expiryOf', [addr('auditor'), contracts.periodTotals])),
-      expiry,
-    );
-    const periodId = BigInt(record.steps['period-close-finalize'].data.periodId);
-    const handle = String(await read(contracts.periodTotals, periodAbi, 'totalHandle', [payerAddress, periodId]));
-    const auditorRead = await decrypt64(contracts.periodTotals, handle, roleWallets.auditor, contracts.auditorAccess);
-    assertEq('auditor delegated period total', auditorRead, BigInt(record.steps['period-close-finalize'].data.publicTotal));
-    // The ACL allows one delegate or revoke per block per tuple.
-    if (delegateReceipt) await waitNextBlock(BigInt(delegateReceipt.blockNumber));
-    await send('auditor-delegate-read-revoke', 'auditor:revoke-period', payer, contracts.auditorAccess, auditorAbi, 'revoke', [
+    let expiredReadError = data.expiredReadError ?? '';
+    if (!expiredReadError) {
+      expiredReadError = await expectDecryptFails({
+        label: 'auditor read after short expiry',
+        contractAddress: contracts.periodTotals,
+        handle,
+        signer: roleWallets.auditor,
+        delegatorAddress: contracts.auditorAccess,
+      });
+      setData('auditor-delegate-read-revoke', 'expiredReadError', expiredReadError);
+    }
+
+    // Longer grant, read, revoke early, read must fail.
+    let longExpiry = data.longDelegateExpiry ? BigInt(data.longDelegateExpiry) : 0n;
+    if (!data.longReadPeriodTotal) {
+      const block = await pc.getBlock();
+      if (longExpiry <= BigInt(block.timestamp) + 3600n) {
+        longExpiry = BigInt(block.timestamp) + 24n * 3600n;
+        setData('auditor-delegate-read-revoke', 'longDelegateExpiry', String(longExpiry));
+      }
+      await delegateAuditor(`auditor:delegate-long:${longExpiry}`, longExpiry);
+      const longRead = await auditorReadTotal(3);
+      assertEq('auditor long grant period total', longRead, publicTotal);
+      setData('auditor-delegate-read-revoke', 'longReadPeriodTotal', String(longRead));
+    }
+    const revokeReceipt = await send('auditor-delegate-read-revoke', 'auditor:revoke-period', payer, contracts.auditorAccess, auditorAbi, 'revoke', [
       addr('auditor'),
       contracts.periodTotals,
     ]);
+    await waitNextBlock(BigInt(revokeReceipt.blockNumber));
     assertEq(
       'auditor expiry after revoke',
       BigInt(await read(contracts.auditorAccess, auditorAbi, 'expiryOf', [addr('auditor'), contracts.periodTotals])),
       0n,
     );
+    let revokedReadError = data.revokedReadError ?? '';
+    if (!revokedReadError) {
+      revokedReadError = await expectDecryptFails({
+        label: 'auditor read after revoke',
+        contractAddress: contracts.periodTotals,
+        handle,
+        signer: roleWallets.auditor,
+        delegatorAddress: contracts.auditorAccess,
+      });
+      setData('auditor-delegate-read-revoke', 'revokedReadError', revokedReadError);
+    }
     return {
       detail:
-        `Demo AuditorAccess registered on router, policy and period totals. Auditor delegated on period totals until ${expiry}, ` +
-        `decrypted the period total ${auditorRead} micro units through the delegation, revoked, expiryOf reads zero.`,
-      data: { delegateExpiry: String(expiry), auditorReadPeriodTotal: String(auditorRead) },
+        `Demo AuditorAccess registered on router, policy and period totals. Short grant until ${shortExpiry}: auditor decrypted period total ${data.shortReadPeriodTotal} micro units, ` +
+        `expiry passed, expiryOf read ${expiryAfterShort}, fresh permit read failed. Long grant until ${longExpiry}: auditor decrypted ${data.longReadPeriodTotal}, ` +
+        `revoked early, expiryOf zero, fresh permit read failed. Expiry and revocation both enforced on a fresh permit.`,
+      data: {
+        shortDelegateExpiry: String(shortExpiry),
+        shortReadPeriodTotal: data.shortReadPeriodTotal,
+        expiryOfAfterShortExpiry: String(expiryAfterShort),
+        expiredReadError,
+        longDelegateExpiry: String(longExpiry),
+        longReadPeriodTotal: data.longReadPeriodTotal,
+        revokedReadError,
+        expiryEnforced: 'true',
+        revokeEnforced: 'true',
+      },
     };
   });
 
-  // 13. Income proof against the running total, now 6,000 gross.
+  // 16. Income proof against the running total, now 6,300 gross
+  // (single, batch, waterfall, invoice and scheduled payments; the
+  // ceiling invoice pay added 2,000,000 more after the period close,
+  // so the threshold holds either way).
   await step('income-proof', async () => {
     await ensureGas('income-proof', 'contractor', roleWallets.contractor);
     const proofId = BigInt(await recorded('income-proof', 'proofId', async () =>
@@ -1389,40 +2130,123 @@ async function main(): Promise<void> {
     };
   });
 
-  // 14. Blocked pay over the per payment cap. Payer balance covers
-  // 6,000, window and reserve caps are large, credential is valid, so
-  // the per payment cap is the binding constraint. Contract design:
-  // select clamps the whole payment to zero, it does not pay the cap.
-  await step('blocked-pay', async () => {
-    const before = BigInt(await recorded('blocked-pay', 'contractorBefore', async () =>
-      String(await tokenBalance(roleWallets.contractor)),
+  // 17. Fresh wallet. A brand new role wallet, generated into the
+  // same keys file, funded with exactly 0.0002 tBNB from the faucet
+  // wallet when FAUCET_PRIVATE_KEY or LO_FAUCET_PRIVATE_KEY is in
+  // env and that wallet can cover it, else from the deployer. The
+  // source is recorded by env name and address, never the key.
+  // Shay Privy wallet is not touched.
+  // Drip: the app drip route needs a verified Privy session,
+  // DATABASE_URL and its secret, none of which this script has, so
+  // the route is honestly not tested here. What is tested is the
+  // refill threshold decision from app/lib/drip.ts at script level
+  // against live balances: below 0.002 tBNB a signed in account may
+  // drip again, at or above it is refused. A fresh wallet at zero
+  // and after a 0.0002 funding and a dust spend must stay eligible
+  // and must actually be able to pay gas, or the drip amount is
+  // dust that locks a new account out and this step fails plainly.
+  await step('fresh-wallet', async () => {
+    const fresh = roleWallets.freshWallet;
+    const freshAddress = addr('freshWallet');
+    const balanceBeforeFunding = BigInt(await recorded('fresh-wallet', 'balanceBeforeFundingWei', async () =>
+      String(await pc.getBalance({ address: freshAddress })),
     ));
-    const payerBefore = await tokenBalance(payer);
-    if (payerBefore < AMOUNTS.blockedPay) {
-      throw new Error(`Payer balance ${payerBefore} micro units cannot cover the 6,000 blocked pay, so balance would bind instead of policy. Refusing to record a misleading blocked case.`);
+    const dripEligibleBefore = balanceBeforeFunding < DRIP_REFILL_THRESHOLD_WEI;
+    if (!dripEligibleBefore) {
+      throw new Error(
+        `Fresh wallet ${freshAddress} already holds ${balanceBeforeFunding} wei, at or above the 0.002 tBNB drip refill threshold. It is not a fresh wallet, so this step cannot prove the new account path.`,
+      );
     }
-    const enc = await encrypt64(contracts.payrollRouter, payerAddress, AMOUNTS.blockedPay);
-    await send('blocked-pay', 'pay:blocked-over-cap', payer, contracts.payrollRouter, routerAbi, 'pay', [
-      addr('contractor'),
-      enc.handle,
-      enc.inputProof,
+    // Funding source, decided once and recorded before sending.
+    const fundingSource = await recorded('fresh-wallet', 'fundingSource', async () => {
+      for (const envName of ['FAUCET_PRIVATE_KEY', 'LO_FAUCET_PRIVATE_KEY']) {
+        const key = process.env[envName]?.trim();
+        if (!key) continue;
+        const faucet = walletFromKey(key.startsWith('0x') ? key : `0x${key}`);
+        const faucetBalance: bigint = await pc.getBalance({ address: faucet.account.address });
+        const gasPrice: bigint = await pc.getGasPrice();
+        if (faucetBalance > FRESH_WALLET_GAS_WEI + gasPrice * 21_000n) {
+          return `${envName}:${faucet.account.address}`;
+        }
+        console.log(
+          `  ${envName} wallet ${faucet.account.address} holds ${faucetBalance} wei, cannot cover 0.0002 tBNB plus gas. Falling back to the deployer.`,
+        );
+      }
+      return `deployer:${payerAddress}`;
+    });
+    const [sourceName, sourceAddress] = fundingSource.split(':');
+    const sourceWallet =
+      sourceName === 'deployer'
+        ? payer
+        : walletFromKey(
+            (process.env[sourceName]?.trim() ?? '').startsWith('0x')
+              ? (process.env[sourceName]?.trim() as string)
+              : `0x${process.env[sourceName]?.trim()}`,
+          );
+    if (!sameAddress(sourceWallet.account.address, sourceAddress)) {
+      throw new Error(`Recorded funding source ${fundingSource} does not match the ${sourceName} wallet now in env. Refusing to mix sources.`);
+    }
+    await sendNative('fresh-wallet', 'fresh:gas-funding', freshAddress, FRESH_WALLET_GAS_WEI, sourceWallet);
+    const balanceAfterFunding: bigint = await pc.getBalance({ address: freshAddress });
+    if (balanceAfterFunding === 0n) {
+      throw new Error(`Fresh wallet balance is still zero after the 0.0002 tBNB funding from ${sourceName}. That is a dust lockout, recorded as a failure.`);
+    }
+    const dripEligibleAfterFunding = balanceAfterFunding < DRIP_REFILL_THRESHOLD_WEI;
+    // Dust spend: 1 wei to the payer, proving the funded balance
+    // can pay gas and stays drip eligible afterwards.
+    await sendNative('fresh-wallet', 'fresh:dust-spend', payerAddress, 1n, fresh);
+    const balanceAfterDust: bigint = await pc.getBalance({ address: freshAddress });
+    const dripEligibleAfterDust = balanceAfterDust < DRIP_REFILL_THRESHOLD_WEI;
+    if (!dripEligibleAfterFunding || !dripEligibleAfterDust) {
+      throw new Error(
+        `Drip threshold check failed: balance after funding ${balanceAfterFunding} wei, after dust spend ${balanceAfterDust} wei, threshold ${DRIP_REFILL_THRESHOLD_WEI} wei. A near-zero account must stay eligible to refill.`,
+      );
+    }
+    setData('fresh-wallet', 'balanceAfterFundingWei', String(balanceAfterFunding));
+    setData('fresh-wallet', 'balanceAfterDustSpendWei', String(balanceAfterDust));
+
+    const tokenBefore = BigInt(await recorded('fresh-wallet', 'tokenBefore', async () =>
+      String(await tokenBalance(fresh)),
+    ));
+    await send('fresh-wallet', 'fresh:mint', fresh, underlying, underlyingAbi, 'mint', [freshAddress, AMOUNTS.freshWrap]);
+    await send('fresh-wallet', 'fresh:approve', fresh, underlying, underlyingAbi, 'approve', [contracts.token, AMOUNTS.freshWrap]);
+    await send('fresh-wallet', 'fresh:wrap', fresh, contracts.token, tokenAbi, 'wrap', [freshAddress, AMOUNTS.freshWrap]);
+    const afterWrap = BigInt(await recorded('fresh-wallet', 'tokenAfterWrap', async () =>
+      String(await tokenBalance(fresh)),
+    ));
+    assertEq('fresh wallet balance after wrap', afterWrap, tokenBefore + AMOUNTS.freshWrap);
+    // Payer pays 50 under the restored 5,000 cap. FreshWallet was
+    // credentialed in step 4, so the credential check passes.
+    const payEnc = await encrypt64(contracts.payrollRouter, payerAddress, AMOUNTS.freshPay);
+    await send('fresh-wallet', 'fresh:payer-pay', payer, contracts.payrollRouter, routerAbi, 'pay', [
+      freshAddress,
+      payEnc.handle,
+      payEnc.inputProof,
     ]);
-    const after = await tokenBalance(roleWallets.contractor);
-    const delta = after - before;
-    const lastHandle = await read(contracts.payrollRouter, routerAbi, 'lastPaymentHandle', [payerAddress, addr('contractor')]);
-    const lastPayment = await decrypt64(contracts.payrollRouter, String(lastHandle), payer);
-    assertEq('blocked pay contractor delta', delta, 0n);
-    assertEq('blocked pay last payment handle', lastPayment, 0n);
+    const afterPay = await tokenBalance(fresh);
+    assertEq('fresh wallet balance after payer pay', afterPay, tokenBefore + AMOUNTS.freshWrap + AMOUNTS.freshPay);
+    const finalGasBalance: bigint = await pc.getBalance({ address: freshAddress });
     return {
       detail:
-        `Paid 6,000 against the 5,000 per payment cap with payer balance ${payerBefore} micro units covering it. ` +
-        `Contractor delta decrypted ${delta} and last payment ${lastPayment}: the payment clamped to zero, not to the cap, with a normal looking transaction.`,
+        `Fresh wallet ${freshAddress} funded 0.0002 tBNB from ${sourceName} ${sourceAddress}. Balance ${balanceBeforeFunding} wei before, ` +
+        `${balanceAfterFunding} after funding, ${balanceAfterDust} after a 1 wei dust spend, all below the 0.002 tBNB drip refill threshold, so drip eligible throughout. ` +
+        `App drip route not tested here: it needs a Privy session, DATABASE_URL and its secret. Wrapped 100 test USDT, payer paid 50, balance decrypted ${afterPay} micro units, ` +
+        `gas balance left ${finalGasBalance} wei.`,
       data: {
-        contractorBefore: String(before),
-        contractorAfter: String(after),
-        contractorDelta: String(delta),
-        lastPayment: String(lastPayment),
-        behavior: 'clamp-to-zero',
+        freshWallet: freshAddress,
+        fundingSource,
+        balanceBeforeFundingWei: String(balanceBeforeFunding),
+        balanceAfterFundingWei: String(balanceAfterFunding),
+        balanceAfterDustSpendWei: String(balanceAfterDust),
+        dripRefillThresholdWei: String(DRIP_REFILL_THRESHOLD_WEI),
+        dripEligibleBefore: String(dripEligibleBefore),
+        dripEligibleAfterFunding: String(dripEligibleAfterFunding),
+        dripEligibleAfterDustSpend: String(dripEligibleAfterDust),
+        dripRouteTested: 'false, needs Privy session, DATABASE_URL and secret; threshold logic checked at script level',
+        tokenBefore: String(tokenBefore),
+        tokenAfterWrap: String(afterWrap),
+        tokenAfterPay: String(afterPay),
+        finalGasBalanceWei: String(finalGasBalance),
       },
     };
   });
