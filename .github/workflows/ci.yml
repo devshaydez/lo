@@ -41,5 +41,7 @@ jobs:
           npm run test:keeper
       - name: Markdown link check
         run: npm run check-links
-      - name: Verify CLI pre-deployment state
+      - name: Verify CLI against BSC testnet deployment
+        env:
+          BSC_TESTNET_RPC_URL: https://bsc-testnet-rpc.publicnode.com
         run: npm run verify
