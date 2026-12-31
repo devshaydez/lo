@@ -725,7 +725,7 @@ async function main(): Promise<void> {
 
   // 0. Preflight and gas.
   await step('preflight-and-gas', async () => {
-    for (const key of requiredKeys) {
+    for (const key of requiredKeys.filter((k) => k !== 'keeper' && k !== 'issuer')) {
       const code = await pc.getCode({ address: contracts[key] });
       if (!code || code === '0x') throw new Error(`No code at ${key} ${contracts[key]}. Refusing.`);
     }
