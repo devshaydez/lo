@@ -44,6 +44,13 @@ export function Shell({
           ) : wallet.authenticated ? (
             <>
               <span>{wallet.email ?? "Signed in"}</span>
+              {wallet.senderAddress ? (
+                <code className="wallet-address" title="Your Lo account address. Tap to select and copy.">
+                  {wallet.senderAddress}
+                </code>
+              ) : (
+                <span role="status">Setting up your account</span>
+              )}
               <button type="button" onClick={() => wallet.signOut?.()}>
                 Sign out
               </button>
