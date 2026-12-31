@@ -11,3 +11,4 @@ coverage/
 deployments.local.json
 probe-record.json
 e2e-record.json
+sealed-bid-record.json

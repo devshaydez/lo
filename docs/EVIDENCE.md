@@ -119,7 +119,7 @@ Deploy and wire transactions, 28 total, each receipt confirmed before the step w
 
 ## End to end run on BSC testnet, completed 2026-12-31
 
-All 18 of 18 steps passed on BSC testnet chain 97 on 2026-12-31, against the product contracts above, with 76 recorded transactions. Amounts below are test USDT, decrypted by the role that owns each figure. The run record file stays local and is gitignored; every transaction hash from it is listed here, grouped by step. Two checks were simulation only and sent no transaction: the stranger schedule execution and the deposit during epoch finalization. Sealed bid evaluate and award were not part of this run, and the app drip route was not tested, as the fresh wallet step states.
+All 18 of 18 steps passed on BSC testnet chain 97 on 2026-12-31, against the product contracts above, with 76 recorded transactions. Amounts below are test USDT, decrypted by the role that owns each figure. The run record file stays local and is gitignored; every transaction hash from it is listed here, grouped by step. Two checks were simulation only and sent no transaction: the stranger schedule execution and the deposit during epoch finalization. Sealed bid evaluate and award were not part of this run and were proven separately the same day, see the sealed bid live proof below. The app drip route was not tested, as the fresh wallet step states.
 
 Role wallets:
 
@@ -344,9 +344,25 @@ Fresh wallet started at 0 wei, was funded 0.0002 tBNB, then spent 1 wei of dust.
 | fresh:approve | [0x18020a8aae97b67682fb2adf3286e406e9c3348e9697552ceebfe698cc919602](https://testnet.bscscan.com/tx/0x18020a8aae97b67682fb2adf3286e406e9c3348e9697552ceebfe698cc919602) |
 | fresh:wrap | [0xae209b95247a5a3c43a2c70c1c060c1b5e3a6f7e700ed190f8a25fc58b38d0cf](https://testnet.bscscan.com/tx/0xae209b95247a5a3c43a2c70c1c060c1b5e3a6f7e700ed190f8a25fc58b38d0cf) |
 | fresh:payer-pay | [0xdbbc927a96939c90976bbe4a868f3a57e91556afc0636eba08bca87e52b71875](https://testnet.bscscan.com/tx/0xdbbc927a96939c90976bbe4a868f3a57e91556afc0636eba08bca87e52b71875) |
+## Sealed bid live proof, 2026-12-31
+
+All 8 steps passed on BSC testnet chain 97 against deployed SealedBidJobs, run by script/sealed-bid.ts with the approval gate. Job 0: payer posted an encrypted reserve ceiling of 5,000 test USDT and decrypted it back. Winner bidder 0x4ebE947d65a8734Ca64fF6776dc2760A5d8e22cC bid 3,200, loser bidder 0x6E448C1BD78e5c5891b3DcAcD6E4222Cfb66D17f bid 6,500 over the ceiling. Each bidder decrypted only their own quote. Before evaluation the payer could decrypt neither bid and the loser could not decrypt the winner bid, each fresh permit read failing with a not authorized error. After the deadline the keeper evaluated and the payer decrypted the best quote as 3,200, so the over-ceiling bid was not picked. Award made only the winning bidder handle publicly decryptable. Finalize verified the KMS decryption proof, stored winner 0x4ebE947d65a8734Ca64fF6776dc2760A5d8e22cC and set status Awarded. After finalize the winner decrypted the winning quote as 3,200. The losing quote never decrypted for the payer or the winner, and the loser could not decrypt the best quote. Only the winner identity became public, as designed.
+
+| Transaction | Hash |
+|---|---|
+| gas-topup:loserBidder | [0x00fe37540599f4de81cf4d8921054669661b994371916e179f05fed15c40fda0](https://testnet.bscscan.com/tx/0x00fe37540599f4de81cf4d8921054669661b994371916e179f05fed15c40fda0) |
+| post-job | [0xec8789a7adf9f3ac9e3f95d1d2c8eb641412fd2307f8a9220612b7747241b8a7](https://testnet.bscscan.com/tx/0xec8789a7adf9f3ac9e3f95d1d2c8eb641412fd2307f8a9220612b7747241b8a7) |
+| bid:winner-3200 | [0x7ea2e1480877073e554cf1b3d6d254ca4a550f1adfceafbf9b030a2ab3192770](https://testnet.bscscan.com/tx/0x7ea2e1480877073e554cf1b3d6d254ca4a550f1adfceafbf9b030a2ab3192770) |
+| bid:loser-6500 | [0xf4f42825b5c541850f4f1480f94a79257b9d178fcd874c7ba10e924fd7fbde94](https://testnet.bscscan.com/tx/0xf4f42825b5c541850f4f1480f94a79257b9d178fcd874c7ba10e924fd7fbde94) |
+| evaluate | [0x0d70f2dec9933f92339cdf2dc09a431f4cd599d7d617a3b03d3ae04c276664a4](https://testnet.bscscan.com/tx/0x0d70f2dec9933f92339cdf2dc09a431f4cd599d7d617a3b03d3ae04c276664a4) |
+| award | [0x2beb9a17b9c95c2347272911dedf4ef2ba381c1b42c2ce264d53cb28773daad4](https://testnet.bscscan.com/tx/0x2beb9a17b9c95c2347272911dedf4ef2ba381c1b42c2ce264d53cb28773daad4) |
+| finalize-award | [0xb10a1bcfa5d7120f2dd297b071f3d2f75536508bac3d3800009b5ce9f11734a7](https://testnet.bscscan.com/tx/0xb10a1bcfa5d7120f2dd297b071f3d2f75536508bac3d3800009b5ce9f11734a7) |
+
+Verify was rerun on the committed deployments.json on 2026-12-31 with the BSC testnet RPC set: all recorded checks passed.
+
 ## What is not evidence yet
 
 - No transaction sent from a Privy embedded wallet yet, and no silent decrypt or sponsored gas proof. Sign-in, wallet creation and the drip to that wallet are proven above.
 - No testnet gas table, HCU re-measurement or leak audit from recorded testnet transactions yet. The end to end run above is recorded, but those regenerations are still open in docs/AUDIT.md step 11.
-- Sealed bid evaluate and award were not part of the end to end run, and the app drip route was not tested in it. Both still need live proof.
+- The app drip route was not tested in the end to end run. It still needs live proof with DATABASE_URL and the Privy secret in host env.
 - No independent audit. docs/AUDIT.md is a self-audit.
