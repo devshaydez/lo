@@ -1588,7 +1588,9 @@ async function main(): Promise<void> {
     for (const [label, wallet, amount] of [
       ['lender', roleWallets.lender, AMOUNTS.ceilingLiquidity],
     ] as const) {
-      await send('factoring-ceiling', `ceiling:${label}-mint`, wallet, underlying, underlyingAbi, 'mint', [wallet.account.address, amount]);
+      // USDCMock mint reverts above 1,000,000 test USDT per call, so mint in halves.
+      await send('factoring-ceiling', `ceiling:${label}-mint-1`, wallet, underlying, underlyingAbi, 'mint', [wallet.account.address, amount / 2n]);
+      await send('factoring-ceiling', `ceiling:${label}-mint-2`, wallet, underlying, underlyingAbi, 'mint', [wallet.account.address, amount - amount / 2n]);
       await send('factoring-ceiling', `ceiling:${label}-approve`, wallet, underlying, underlyingAbi, 'approve', [contracts.token, amount]);
       await send('factoring-ceiling', `ceiling:${label}-wrap`, wallet, contracts.token, tokenAbi, 'wrap', [wallet.account.address, amount]);
     }
@@ -1703,7 +1705,8 @@ async function main(): Promise<void> {
 
     // Payer funds and pays the invoice in full. Outstanding is
     // zero, so the whole 2,000,000 is residual to the contractor.
-    await send('factoring-ceiling', 'ceiling:payer-mint', payer, underlying, underlyingAbi, 'mint', [payerAddress, AMOUNTS.ceilingInvoiceFace]);
+    await send('factoring-ceiling', 'ceiling:payer-mint-1', payer, underlying, underlyingAbi, 'mint', [payerAddress, AMOUNTS.ceilingInvoiceFace / 2n]);
+    await send('factoring-ceiling', 'ceiling:payer-mint-2', payer, underlying, underlyingAbi, 'mint', [payerAddress, AMOUNTS.ceilingInvoiceFace - AMOUNTS.ceilingInvoiceFace / 2n]);
     await send('factoring-ceiling', 'ceiling:payer-approve', payer, underlying, underlyingAbi, 'approve', [contracts.token, AMOUNTS.ceilingInvoiceFace]);
     await send('factoring-ceiling', 'ceiling:payer-wrap', payer, contracts.token, tokenAbi, 'wrap', [payerAddress, AMOUNTS.ceilingInvoiceFace]);
     const beforePay = BigInt(await recorded('factoring-ceiling', 'contractorBeforePay', async () =>
