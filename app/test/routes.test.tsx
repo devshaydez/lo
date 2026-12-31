@@ -10,8 +10,9 @@ import VerifierPage from "../app/verifier/page";
 import VerifyPage from "../app/verify/page";
 import DemoPage from "../app/demo/page";
 
-// Smoke: with no env set and empty deployments, every route renders an
-// honest unavailable state and no fake balance or connect wallet UI.
+// Smoke: with no env set, role routes render an honest unavailable state
+// and no fake balance or connect wallet UI. Verify renders the recorded
+// deployment from deployments.json.
 const routes: Array<[string, () => React.ReactElement]> = [
   ["home", HomePage],
   ["payer", PayerPage],
@@ -28,7 +29,7 @@ describe("routes render unavailable without env", () => {
   for (const [name, Page] of routes) {
     it(`${name} renders unavailable state, no fake numbers`, () => {
       const html = renderToString(<Page />);
-      expect(html.toLowerCase()).toMatch(/unavailable|not deployed|not configured|walkthrough/);
+      expect(html.toLowerCase()).toMatch(/unavailable|not deployed|not configured|walkthrough|public verify/);
       expect(html.toLowerCase()).not.toContain("connect wallet");
       expect(html).not.toContain("—");
     });
@@ -38,10 +39,11 @@ describe("routes render unavailable without env", () => {
     expect(html).toContain("Walkthrough mode");
     expect(html).toContain("does not fake balances");
   });
-  it("verify shows no Lo contracts and no recorded transactions", () => {
+  it("verify shows deployed Lo contracts and recorded transactions", () => {
     const html = renderToString(<VerifyPage />);
-    expect(html).toContain("No Lo contracts deployed yet");
-    expect(html).toContain("No transactions recorded");
+    expect(html.toLowerCase()).toContain("payrollrouter");
+    expect(html).toContain("0x3040aca844e64c7ea77d55a28e0a8988983e05ab");
     expect(html).toContain("npm run verify");
+    expect(html).not.toContain("No Lo contracts deployed yet");
   });
 });
