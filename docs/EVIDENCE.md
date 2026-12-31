@@ -1,6 +1,6 @@
 # Evidence
 
-Status: local evidence plus the staged probe on BSC testnet. The Lo product contracts are not deployed and there is no live demo yet; the only Lo testnet transactions are the probe steps below. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
+Status: local evidence plus the completed staged probe on BSC testnet. All 8 probe steps passed, chain steps 3 to 8 on 2026-12-29 and Privy steps 1 and 2 on 2026-12-31. The app preview is live at https://private-lo.vercel.app (also https://lo-live.vercel.app) for sign-in; the Lo product contracts are not deployed yet, so there is no working end to end demo yet, and the only Lo testnet transactions are the probe steps below. Every number below is from the local FHE mock or local test runners on 2026-12-29, after the re-audit fixes, the 2026-12-29 decision approval and the app re-audit follow-up fixes. Testnet evidence replaces this page after the approved deployment and end to end run in docs/AUDIT.md.
 
 ## Test counts, source against executed
 
@@ -31,9 +31,9 @@ Contract coverage by area: token wrapper usage, credential issue and revoke, pol
 - Leak audit: docs/LEAK_AUDIT.md, fixture audit/fixtures/local-mock-run.json. Local mock only, two LEAKS rows kept.
 - MAX_BATCH is 2 and MAX_BIDS is 20, measured in the mock. CSV payroll splits into batches of 2 behind one progress bar. See docs/GAS.md.
 
-## Staged probe on BSC testnet, 2026-12-29
+## Staged probe on BSC testnet, completed 2026-12-31
 
-Chain-only mode on BSC testnet chain 97, completed 2026-12-29. Steps 3 to 8 all passed. Steps 1 and 2, Privy sign-in wallet and drip, are pending because the Privy app is not created yet, and both remain required before the full deploy. Probe contracts, not product contracts:
+All 8 steps passed on BSC testnet chain 97. Chain steps 3 to 8 ran in chain-only mode and passed on 2026-12-29. The Privy app Lo (app ID cmybirgju006p0gjsdmkcuhu7, email and Google login, embedded wallets created on login) was created on 2026-12-31, the app preview went live at https://private-lo.vercel.app with the account address shown in the header after sign-in (commit 48b2dc4), Shay signed in and the embedded wallet was created, the drip funded it, and a full probe rerun without chain-only mode passed all 8 steps. Probe contracts, not product contracts:
 
 ```text
 loProbe: 0xbccab2c257832ed9667b78e4a46950a1050ffba0
@@ -43,9 +43,14 @@ loOperatorProbe: 0x8e05ef41f0e9d90a963068690b4273838342ab18
 probeAuditorAccess: 0x1c8578c34a3ebbdab3135b9fc3e59d40b72a09d1
 
 holder: 0x7231ddb33da1edbf5e722ea9df032fbafad89956
+
+privyWallet: 0x6ad604f4930b4a50048e543F0955d387cF927518
 ```
 
 Per step, from the probe record:
+
+- privy-sign-in-wallet: passed 2026-12-31. Shay signed in through the live preview and Privy created the embedded wallet 0x6ad604f4930b4a50048e543F0955d387cF927518, confirmed in the probe record.
+- drip: passed 2026-12-31. Drip of 0.002 tBNB (2000000000000000 wei) confirmed to the Privy wallet. Transaction `0x4fecb830a9ce9a25431279018fab0430425abb0ff57c200e9796b13666bacb73`.
 
 - encrypt-values-accepted: passed. SDK encryptValues input of 12345 accepted by LoProbe, total handle set. Transaction `0x29834f4ae36fde20dfe9b0fc338a17f5f1871317ec28ceaf2480f91b77998515`.
 - operator-handle-usable: passed. The holder auto-funded by mint, approve and wrap of 100000 micro units of test money, then LoOperatorProbe as operator called confidentialTransferFrom on cUSDCMock for 1000 micro units and FHE.added the returned transferred handle in the same transaction. Recorded transactions: `0x17f7b28439feced2f6f65ce8381da0801613cd8218d21e5411b238851078afbc`, `0x76ee6783a11a469acfb57d2867618eee7a2caa87bde787f2c2b35d61bb536026`, `0xf61f8d1e3f7572b0f9c4540e68e2428460d21eda2dcd50d308f8cb7fcbb9d709`, `0x0b1a90d82575c90c55d4b3b413ba8727ea3b88604b949fec499a1af1205cf363`, `0x77717cc0415f9c7008aba5b617bd14393db43dfc01b86fcf77047ef04d07f4bb`.
@@ -54,7 +59,7 @@ Per step, from the probe record:
 - user-decrypt: passed. Both probe totals user decrypted to the amounts sent, LoProbe 12345 and LoOperatorProbe 1000.
 - delegate-and-revoke: passed. AuditorAccess probe contract deployed, delegate set the expiry and revoke cleared it, both read back on chain. Transactions `0xedcc2e24b8dca94044c76d44189cd05814ed5023d44a5d5600f43aac6f9107b8` and `0xe83b522da87ecac33245d7d0c2a538211421b425471e9e04b744302f9aece615`.
 
-The probe record file stays local and is gitignored. Chain probe completion is not probe completion: steps 1 and 2 rerun without chain-only mode once the Privy app exists.
+The probe record file stays local and is gitignored. The probe is complete: all 8 steps passed, so the next staged step is the full deploy with read-back, then end to end, verify and the required renounce.
 
 ## Verified read-only facts
 
@@ -63,6 +68,6 @@ Zama BSC testnet infrastructure addresses in deployments.json were verified on c
 ## What is not evidence yet
 
 - No deployed Lo product contract addresses or code hashes from chain. Probe contract addresses above are the only Lo testnet deployments.
-- No Privy embedded wallet transaction, silent decrypt, or sponsored gas proof.
+- No transaction sent from a Privy embedded wallet yet, and no silent decrypt or sponsored gas proof. Sign-in, wallet creation and the drip to that wallet are proven above.
 - No testnet gas, HCU, leak or end to end measurements.
 - No independent audit. docs/AUDIT.md is a self-audit.
