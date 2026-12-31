@@ -10,3 +10,4 @@ coverage/
 *.tsbuildinfo
 deployments.local.json
 probe-record.json
+e2e-record.json
