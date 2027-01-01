@@ -9,10 +9,10 @@ Source counts are test cases written in the files, counted by grep for it and te
 | Suite | Source cases | Executed | Command |
 |---|---:|---:|---|
 | Contracts and deploy script, unit plus invariant, local FHE mock | 111 | 111 passing | `npm test` |
-| App | 77 | 123 passing | `npm run test:app` |
-| Keeper | 31 | 31 passing | `npm run test:keeper` |
+| App | 91 | 137 passing | `npm run test:app` |
+| Keeper | 33 | 33 passing | `npm run test:keeper` |
 | Leak audit and verify CLI | 12 | 12 passing | `npm run test:audit-cli` |
-| Total | 231 | 277 passing | `npm run test:all` |
+| Total | 247 | 293 passing | `npm run test:all` |
 
 Contract coverage by area: token wrapper usage, credential issue and revoke, policy caps, window, reserve, tier, wraparound and agent caps, router pay, batch of 2, schedule and operator expiry, advance limit, fee, waterfall and withdraw clamp, invoice advance, ceiling, retry and settlement, sealed bid evaluation and award, auditor delegation expiry and revocation, income proof, period totals, invariants for conservation and limits, Phase 7 audit regression tests in `test/unit/AuditFixes.ts`, pre-deploy audit regression tests in `test/unit/PreDeployAuditFixes.ts` and `test/unit/DeployScript.ts`, and re-audit regression tests in `test/unit/ReAuditFixes.ts`: fee shares, epoch snapshot, invoice ceiling and retry, payer-or-keeper schedule execution, renounce with AuditorAccess blocked, ceilingSet flags, deploy preflight, read-back, AuditorAccess bytecode recording, lender withdraw and claim during a stalled epoch finalization, close epoch guard, and the mulDiv probe shape, plus decision approval tests for the approved ceiling defaults, explicit invoice ceiling default and gas wallet preflight, and chain-only probe tests for pending Privy steps, holder funding and the tBNB preflight, IPv4-first DNS tests for the Node relayer entry points (AUDIT finding 48), and ClearValue normalization tests in the app and probe suites (AUDIT finding 49), and explicit script exit tests for the probe and deploy entry points (AUDIT finding 50), and keeper discovery, on-chain age close, opt-in and Postgres store tests (AUDIT findings 51 to 55). Mock token capacity was checked read-only on BSC testnet on 2026-12-29, see docs/DECISIONS.md.
 
@@ -334,7 +334,7 @@ Finding, stated plainly: the invoice advance ceiling is all or nothing. Invoice 
 
 ### Step 18: fresh-wallet, passed
 
-Fresh wallet started at 0 wei, was funded 0.0002 tBNB, then spent 1 wei of dust. Every balance stayed below the 0.002 tBNB drip refill threshold, so the wallet was drip eligible throughout. The app drip route itself was not tested in this run: it needs a Privy session, DATABASE_URL and its secret, so only the threshold logic was checked at script level. The wallet wrapped 100 test USDT, the payer paid it 50, and its balance decrypted to 150.
+Fresh wallet started at 0 wei, was funded 0.0002 tBNB, then spent 1 wei of dust. Every balance stayed below the 0.002 tBNB drip refill threshold, so the wallet was drip eligible throughout. The app drip route itself was not tested in this run, so only the threshold logic was checked at script level. Since 2027-01-01 the route needs a Privy session and DATABASE_URL but no app secret, the schema auto-creates on first use, and the client calls it once per embedded wallet after sign-in (docs/AUDIT.md findings 56 and 57); the live route test is still pending. The wallet wrapped 100 test USDT, the payer paid it 50, and its balance decrypted to 150.
 
 | Transaction | Hash |
 |---|---|
@@ -364,5 +364,5 @@ Verify was rerun on the committed deployments.json on 2026-12-31 with the BSC te
 
 - No transaction sent from a Privy embedded wallet yet, and no silent decrypt or sponsored gas proof. Sign-in, wallet creation and the drip to that wallet are proven above.
 - No testnet gas table, HCU re-measurement or leak audit from recorded testnet transactions yet. The end to end run above is recorded, but those regenerations are still open in docs/AUDIT.md step 11.
-- The app drip route was not tested in the end to end run. It still needs live proof with DATABASE_URL and the Privy secret in host env.
+- The app drip route was not tested in the end to end run. It still needs live proof on the hosted app with DATABASE_URL in host env; no Privy secret is needed for the drip since 2027-01-01, and renounce stays held until that live test passes.
 - No independent audit. docs/AUDIT.md is a self-audit.

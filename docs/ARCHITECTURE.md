@@ -1,6 +1,6 @@
 # Architecture
 
-Status: built and tested locally, pre-deploy audit fixes in. Nothing is deployed yet. Deployment waits for Shay audit and approval, then the staged sequence to BSC testnet: contract edits, deploy script, operator probe, full deploy with wiring read-back, end to end run, verify, required renounce. See docs/AUDIT.md.
+Status: contracts deployed once on BSC testnet on 2026-12-31 with wiring read-back and verify passing, end to end run passed 18 of 18, sealed bids proven live, required renounce pending until the hosted drip route passes live. The app is hosted on Vercel with Postgres state in a Render Postgres database reached through DATABASE_URL. See docs/AUDIT.md and docs/EVIDENCE.md.
 
 ## Shape
 
@@ -41,7 +41,7 @@ Wiring is by constructor and owner setters. The router reads credentials through
 
 ## App
 
-Role screens for payer, contractor, issuer, lender, accountant, verifier, public verify and a labeled demo walkthrough. Every action card shows the M13 visibility panel and, after deployment, the explorer link. Every action executes through the signed in embedded wallet, including fund, operator grants, CSV payroll in batches of 2 behind one progress bar, per-payer AuditorAccess deploy from the bytecode recorded in deployments.json, and lender fee claim with a pending-fees read. The embedded wallet is the sender for every transaction because Zama binds encrypted input proofs to contract and sender. Gas path is the tBNB drip route first, Privy sponsorship only if the flag is set and testnet sponsorship is proven free. Invites use one-time hashed tokens, bind email comes from the verified Privy session, counterparty emails resolve through the session-checked lookup, and invite plus rate-limit state lives in Postgres. Hosting is one long-lived Render instance for app and keeper. With no env set the app builds and renders honest unavailable states instead of placeholder numbers.
+Role screens for payer, contractor, issuer, lender, accountant, verifier, public verify and a labeled demo walkthrough. Every action card shows the M13 visibility panel and, after deployment, the explorer link. Every action executes through the signed in embedded wallet, including fund, operator grants, CSV payroll in batches of 2 behind one progress bar, per-payer AuditorAccess deploy from the bytecode recorded in deployments.json, and lender fee claim with a pending-fees read. The embedded wallet is the sender for every transaction because Zama binds encrypted input proofs to contract and sender. Gas path is the tBNB drip route first, Privy sponsorship only if the flag is set and testnet sponsorship is proven free. After sign-in the app requests the drip once per embedded wallet address, silently, so a fresh wallet holds gas before the first action. The drip route needs no Privy app secret: the access token is verified against the Privy JWKS with the app ID alone, and wallet ownership is proven by an EIP-191 signature over a message binding the token subject, the lowercase recipient address and a fresh issued time (five minute window), recovered server side. When PRIVY_APP_SECRET is set, the recipient must also be a profile wallet of that session. Invites use one-time hashed tokens, bind email comes from the verified Privy session, and counterparty emails resolve through the session-checked lookup; those email routes still need PRIVY_APP_SECRET for the verified email and fail closed without it. Invite plus rate-limit state lives in Postgres via DATABASE_URL, and the schema (lo_invites, lo_rate_limits) is created automatically on first use from create table and index if not exists statements mirroring app/db/migrations/001_lo_server.sql, once per query function with retry after a failure, so a fresh hosted database needs no manual migration step. The keeper job table is created the same way. Postgres TLS is explicit in lib/pg-config.ts, duplicated in keeper/src/pg-config.ts: sslmode=require and Render and Neon hosts get TLS with rejectUnauthorized false because the Render external certificate chain does not verify against the Node default CA store, sslmode=verify-full keeps chain verification, localhost and sslmode=disable get no TLS, and sslmode is stripped from the connection string handed to pg so the explicit ssl option is the only TLS instruction. With no env set the app builds and renders honest unavailable states instead of placeholder numbers.
 
 ## Keeper
 
@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 231 source, 277 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 247 source, 293 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.
@@ -85,12 +85,12 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | LO_PROBE_AMOUNT | probe script | Probe transfer amount, micro units |
 | NEXT_PUBLIC_PRIVY_APP_ID | app | Privy app id, public |
 | PRIVY_APP_ID | app server | Privy app id for server session verification |
-| PRIVY_APP_SECRET | app server | Privy app secret for profile reads, host env only |
+| PRIVY_APP_SECRET | app server | Privy app secret for profile reads on the email routes (invites, bind, lookup) and the drip profile wallet check when set. The drip route works without it. Host env only |
 | NEXT_PUBLIC_LO_SPONSOR_GAS | app | Opt-in Privy gas sponsorship flag, default off |
 | NEXT_PUBLIC_BSC_TESTNET_RPC_URL | app | Public RPC endpoint for browser reads |
 | NEXT_PUBLIC_SEPOLIA_RPC_URL | app | Sepolia RPC endpoint for SDK FHE key verification, default publicnode |
 | NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE | app | Optional override for the AuditorAccess bytecode recorded in deployments.json |
-| DATABASE_URL | app server | Postgres for durable invites and rate limits |
+| DATABASE_URL | app server | Postgres for durable invites and rate limits, schema auto-created on first use |
 | LO_SERVER_ADMIN_TOKEN | app server | Optional operations token for invite creation and listing |
 | LO_ALLOW_LOCAL_DEV_STORE | local only | Explicit local dev store fallback, refused in production |
 | LO_ALLOW_LOCAL_DEV_AUTH | local only | Explicit local dev identity header, refused in production |
@@ -116,7 +116,7 @@ Names only. Values live in a local .env or host settings, never in the repo. Thi
 | LO_KEEPER_EPOCH_SECONDS | keeper | Minimum epoch age before close, default 86400, minimum 60 |
 | LO_KEEPER_PERIOD_SECONDS | keeper | Minimum period age before close, default 86400, minimum 60 |
 | LO_KEEPER_FROM_BLOCK | keeper | First block scanned for keeper close opt-in events, set to the deploy block |
-| DATABASE_URL | app and keeper | Postgres connection; keeper job state lives there and an advisory lock enforces one keeper instance |
+| DATABASE_URL | app and keeper | Postgres connection; keeper job state lives there, its table is auto-created on first use, and an advisory lock enforces one keeper instance |
 | LO_PAYROLL_ROUTER | keeper | Router address |
 | LO_PERIOD_TOTALS | keeper | Period totals address |
 | LO_ADVANCE_POOL | keeper | Advance pool address |

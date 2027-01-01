@@ -43,19 +43,19 @@ Smoke against a running server: `npm run smoke`.
 
 ## Hosting decision
 
-One primary host: one long-lived Render instance running the app and the
-keeper together, with Postgres for invites and rate limits. Not
-serverless: invite records and drip limits must survive restarts and
-must not reset per invocation. The keeper runs as a second process on
-the same instance next to `next start`; both read the same host
-environment. Nothing is provisioned yet. This is the decision to
-provision against after Shay approves deployment.
+The app is hosted on Vercel and invite plus rate-limit state lives in
+a Render Postgres database reached through `DATABASE_URL`, so records
+and drip limits survive restarts and do not reset per invocation. The
+keeper runs as its own process against the same database.
 
-Before serving traffic, apply the schema once:
-
-```bash
-psql "$DATABASE_URL" -f app/db/migrations/001_lo_server.sql
-```
+The schema is created automatically on first use from
+`app/lib/store.ts`, mirroring `app/db/migrations/001_lo_server.sql`, so
+a fresh database needs no manual migration step. Applying the file by
+hand is optional. Postgres TLS is explicit in `app/lib/pg-config.ts`:
+`sslmode=require` and Render and Neon hosts get TLS with
+`rejectUnauthorized: false` because the Render external certificate
+chain does not verify against the Node default CA store,
+`sslmode=verify-full` keeps verification, and localhost gets no TLS.
 
 Invite and rate-limit state lives in Postgres via `DATABASE_URL`. With
 no `DATABASE_URL`, production refuses to start those routes rather than
@@ -65,10 +65,18 @@ warns loudly and loses data on restart. `LO_ALLOW_LOCAL_DEV_AUTH=1`
 similarly allows a local dev identity header outside production only.
 Neither flag is ever set on the host.
 
-Server routes verify the Privy session from the access token signature
-and profile, so invite bind email, invite creation identity, lookup and
-the drip recipient all come from Privy, never from the request body. The
-drip refills only below 0.002 tBNB, read over RPC, so an account that spent most of one drip can top up again under the per-address rate limit. A recipient at or above the threshold is refused.
+Server routes verify the Privy access token against the app JWKS. The
+invite, bind and lookup routes also read the Privy profile with
+`PRIVY_APP_SECRET`, so bind email, invite creation identity and lookup
+come from Privy, never from the request body, and those routes fail
+closed without the secret. The drip route needs no secret: after
+sign-in the app requests it once per embedded wallet, the wallet signs
+an ownership proof binding the token subject, the recipient address
+and a fresh issued time, and the server recovers the signer. When the
+secret is set, the recipient must also be a profile wallet. The drip
+refills only below 0.002 tBNB, read over RPC, so an account that spent
+most of one drip can top up again under the per-address rate limit. A
+recipient at or above the threshold is refused.
 
 ## Configuration
 
@@ -79,11 +87,11 @@ the repo root `.env.example` for the full list.
 | --- | --- | --- |
 | `NEXT_PUBLIC_PRIVY_APP_ID` | app, public | Privy email and Google embedded wallets on BSC testnet chain 97 |
 | `PRIVY_APP_ID` | app server | Privy app id for server session verification (falls back to the public name) |
-| `PRIVY_APP_SECRET` | app server | Privy app secret for profile reads. Server only, never in chat or repo |
+| `PRIVY_APP_SECRET` | app server | Privy app secret for profile reads on the email routes. The drip route works without it. Server only, never in chat or repo |
 | `NEXT_PUBLIC_LO_SPONSOR_GAS` | app, public | Gas sponsorship opt in, off by default. The tBNB drip is the primary gas path |
 | `NEXT_PUBLIC_BSC_TESTNET_RPC_URL` | app, public | Read RPC for receipts, reads and encrypted input binding |
 | `NEXT_PUBLIC_LO_AUDITOR_ACCESS_BYTECODE` | app, public | Optional override. The deploy script records the bytecode in deployments.json, so no env is needed after deployment |
-| `DATABASE_URL` | app server | Postgres for durable invites and rate limits |
+| `DATABASE_URL` | app server | Postgres for durable invites and rate limits, schema auto-created on first use |
 | `LO_SERVER_ADMIN_TOKEN` | app server | Optional operations token for invite creation and listing |
 | `LO_ALLOW_LOCAL_DEV_STORE` | local only | Explicit local dev store fallback. Refused in production |
 | `LO_ALLOW_LOCAL_DEV_AUTH` | local only | Explicit local dev identity header. Refused in production |
