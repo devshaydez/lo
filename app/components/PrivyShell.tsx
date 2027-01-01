@@ -1,16 +1,64 @@
 "use client";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { PrivyProvider, usePrivy, useSendTransaction, useWallets } from "@privy-io/react-auth";
 import { bscTestnet } from "viem/chains";
 import { createWalletClient, custom } from "viem";
 import { LoWalletProvider, type LoWallet } from "./wallet-context";
 import { BSC_TESTNET_CHAIN_ID } from "../lib/config";
+import { requestDrip } from "../lib/drip-client";
 
 function Inner({ children }: { children: ReactNode }) {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   const { wallets } = useWallets();
   const { sendTransaction } = useSendTransaction();
-  const embedded = wallets.find((w) => w.walletClientType === "privy") ?? wallets[0];
+  const embeddedWallet = wallets.find((w) => w.walletClientType === "privy");
+  const embedded = embeddedWallet ?? wallets[0];
+
+  // Auto-drip once per embedded wallet address after sign-in, so a
+  // fresh wallet holds tBNB gas before the first action. Silent on
+  // every outcome, including 409 already funded: no UI, no wallet
+  // prompt copy, nothing to tap. The ref guards repeats across
+  // re-renders for the life of this mount; a later sign-in mounts
+  // again and the server balance threshold decides.
+  const dripAttemptedFor = useRef<Set<string>>(new Set());
+  const embeddedAddress = embeddedWallet?.address ?? null;
+  const userId = user?.id ?? null;
+  useEffect(() => {
+    if (!ready || !authenticated || !embeddedWallet || !embeddedAddress || !userId) {
+      return;
+    }
+    const key = embeddedAddress.toLowerCase();
+    if (dripAttemptedFor.current.has(key)) return;
+    dripAttemptedFor.current.add(key);
+    void (async () => {
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        // Session not fully ready yet. Allow a retry when the effect
+        // next runs instead of burning the one attempt.
+        dripAttemptedFor.current.delete(key);
+        return;
+      }
+      const provider = await embeddedWallet.getEthereumProvider();
+      const signer = createWalletClient({
+        account: embeddedAddress as `0x${string}`,
+        chain: bscTestnet,
+        transport: custom(provider),
+      });
+      await requestDrip({
+        address: embeddedAddress,
+        userId,
+        accessToken,
+        signMessage: (message) =>
+          signer.signMessage({
+            account: embeddedAddress as `0x${string}`,
+            message,
+          }),
+      });
+    })().catch(() => undefined);
+    // embeddedWallet identity can change across renders; the address
+    // and user id are the attempt identity, guarded by the ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, authenticated, embeddedAddress, userId]);
   const email =
     user?.email?.address ??
     user?.google?.email ??
