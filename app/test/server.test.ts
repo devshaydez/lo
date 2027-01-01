@@ -6,7 +6,10 @@ import {
   hashToken,
   lookupBoundWallet,
 } from "../lib/invites";
+import { readFileSync } from "node:fs";
+import { pgConnectionConfig } from "../lib/pg-config";
 import {
+  LO_SERVER_SCHEMA_SQL,
   MemoryRateLimitStore,
   PostgresInviteStore,
   PostgresRateLimitStore,
@@ -84,10 +87,12 @@ describe("postgres invite and rate limit stores", () => {
     const store = new PostgresInviteStore(query);
     const found = await store.getByEmail("A@Example.com");
     expect(found?.boundWallet).toBe(WALLET);
-    expect(calls[0].params).toEqual(["a@example.com"]);
+    // First call through a query function creates the schema.
+    expect(calls[0].text).toContain("create table if not exists lo_invites");
+    expect(calls[1].params).toEqual(["a@example.com"]);
     await store.put(found!);
-    expect(calls[1].text).toContain("insert into lo_invites");
-    expect(calls[1].params).toContain(WALLET);
+    expect(calls[2].text).toContain("insert into lo_invites");
+    expect(calls[2].params).toContain(WALLET);
   });
 
   it("conditional bind is one update guarded on pending, returning the row", async () => {
@@ -116,15 +121,17 @@ describe("postgres invite and rate limit stores", () => {
     expect(bound?.status).toBe("bound");
     expect(bound?.boundWallet).toBe(WALLET);
     expect(bound?.boundAt).toBe(1500);
-    expect(calls).toHaveLength(1);
-    const sql = calls[0].text.replace(/\s+/g, " ");
+    // Schema creation, then the one conditional update.
+    expect(calls).toHaveLength(2);
+    expect(calls[0].text).toContain("create table if not exists lo_invites");
+    const sql = calls[1].text.replace(/\s+/g, " ");
     expect(sql).toContain("update lo_invites");
     expect(sql).toContain("status = 'bound'");
     expect(sql).toContain("bound_wallet = $2");
     expect(sql).toContain("bound_at = $3");
     expect(sql).toContain("where token_hash = $1 and status = 'pending'");
     expect(sql).toContain("returning");
-    expect(calls[0].params).toEqual([tokenHash, WALLET, 1500]);
+    expect(calls[1].params).toEqual([tokenHash, WALLET, 1500]);
     // Zero rows back means another bind won the pending row first, or
     // the invite is not pending. The bind fails, nothing is rebound.
     updateMatches = false;
@@ -164,7 +171,8 @@ describe("postgres invite and rate limit stores", () => {
 
   it("rate limit upsert count decides, per bucket and window", async () => {
     let count = 0;
-    const query: QueryFn = async () => {
+    const query: QueryFn = async (text) => {
+      if (text.includes("create table if not exists")) return { rows: [] };
       count += 1;
       return { rows: [{ count }] };
     };
@@ -179,6 +187,104 @@ describe("postgres invite and rate limit stores", () => {
     expect(await limits.allow("b", "k", 1, 1000, 0)).toBe(true);
     expect(await limits.allow("b", "k", 1, 1000, 10)).toBe(false);
     expect(await limits.allow("b", "k", 1, 1000, 2000)).toBe(true);
+  });
+});
+
+describe("pg connection config", () => {
+  it("Render and Neon hosts and sslmode=require get TLS without chain verification, sslmode stripped", () => {
+    const render = pgConnectionConfig(
+      "postgres://user:pass@dpg-example-a.oregon-postgres.render.com:5432/lo",
+    );
+    expect(render.ssl).toEqual({ rejectUnauthorized: false });
+    expect(render.connectionString).toContain("dpg-example-a.oregon-postgres.render.com");
+    const neon = pgConnectionConfig(
+      "postgres://user:pass@ep-example.eu-central-1.aws.neon.tech/lo?sslmode=require",
+    );
+    expect(neon.ssl).toEqual({ rejectUnauthorized: false });
+    expect(neon.connectionString).not.toContain("sslmode");
+    const generic = pgConnectionConfig(
+      "postgres://user:pass@db.example.com/lo?sslmode=require&application_name=lo",
+    );
+    expect(generic.ssl).toEqual({ rejectUnauthorized: false });
+    expect(generic.connectionString).not.toContain("sslmode");
+    expect(generic.connectionString).toContain("application_name=lo");
+  });
+
+  it("verify-full keeps verification, localhost and disable get no TLS, plain hosts get no ssl option", () => {
+    const verified = pgConnectionConfig(
+      "postgres://user:pass@dpg-example-a.oregon-postgres.render.com/lo?sslmode=verify-full",
+    );
+    expect(verified.ssl).toEqual({ rejectUnauthorized: true });
+    expect(verified.connectionString).not.toContain("sslmode");
+    expect(
+      pgConnectionConfig("postgres://user:pass@localhost:5432/lo?sslmode=require").ssl,
+    ).toBeUndefined();
+    expect(
+      pgConnectionConfig("postgres://user:pass@127.0.0.1:5432/lo").ssl,
+    ).toBeUndefined();
+    expect(
+      pgConnectionConfig(
+        "postgres://user:pass@dpg-example-a.oregon-postgres.render.com/lo?sslmode=disable",
+      ).ssl,
+    ).toBeUndefined();
+    expect(
+      pgConnectionConfig("postgres://user:pass@db.example.com/lo").ssl,
+    ).toBeUndefined();
+    expect(pgConnectionConfig("not a url")).toEqual({ connectionString: "not a url" });
+  });
+});
+
+describe("postgres auto-schema", () => {
+  it("schema runs once before the first query, shared across stores on one query function", async () => {
+    const calls: string[] = [];
+    const query: QueryFn = async (text) => {
+      calls.push(text);
+      return { rows: text.includes("lo_rate_limits") && text.startsWith("insert") ? [{ count: 1 }] : [] };
+    };
+    const invites = new PostgresInviteStore(query);
+    const limits = new PostgresRateLimitStore(query);
+    await invites.list();
+    expect(await limits.allow("drip-address", WALLET, 3, 1000, 5000)).toBe(true);
+    await invites.getById("abc");
+    const schemaCalls = calls.filter((t) => t.includes("create table if not exists"));
+    expect(schemaCalls).toHaveLength(1);
+    expect(calls[0]).toContain("create table if not exists lo_invites");
+    expect(calls[0]).toContain("create table if not exists lo_rate_limits");
+    expect(calls[0]).toContain("create index if not exists lo_invites_email_idx");
+    expect(calls[0]).toContain("create index if not exists lo_rate_limits_window_idx");
+    expect(calls[1]).toContain("select");
+  });
+
+  it("a failed schema attempt is retried on the next use, then runs no more", async () => {
+    let schemaAttempts = 0;
+    const query: QueryFn = async (text) => {
+      if (text.includes("create table if not exists")) {
+        schemaAttempts += 1;
+        if (schemaAttempts === 1) throw new Error("connection refused");
+        return { rows: [] };
+      }
+      return { rows: [] };
+    };
+    const store = new PostgresInviteStore(query);
+    await expect(store.list()).rejects.toThrow("connection refused");
+    await expect(store.list()).resolves.toEqual([]);
+    await expect(store.list()).resolves.toEqual([]);
+    expect(schemaAttempts).toBe(2);
+  });
+
+  it("embedded schema matches the migration file statements", () => {
+    const migration = readFileSync(
+      new URL("../db/migrations/001_lo_server.sql", import.meta.url),
+      "utf8",
+    );
+    const normalize = (sql: string) =>
+      sql
+        .split("\n")
+        .filter((line) => !line.trim().startsWith("--"))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+    expect(normalize(LO_SERVER_SCHEMA_SQL)).toBe(normalize(migration));
   });
 });
 

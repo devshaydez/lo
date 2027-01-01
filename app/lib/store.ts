@@ -1,5 +1,11 @@
 // Durable server store: invites and rate limits in Postgres via
-// DATABASE_URL, with schema in app/db/migrations/001_lo_server.sql.
+// DATABASE_URL. The schema is created automatically on first use from
+// LO_SERVER_SCHEMA_SQL below, which mirrors
+// app/db/migrations/001_lo_server.sql (a test pins the two in step), so
+// a fresh hosted database needs no manual migration step before the
+// drip, invite or lookup routes can run. Every statement is
+// create table or index if not exists, so running it against a
+// database that already has the schema is a no-op.
 //
 // Fallback rules are explicit and fail closed:
 // - DATABASE_URL set: Postgres, in every environment.
@@ -10,6 +16,7 @@
 // - DATABASE_URL unset outside production: in-memory or file store only
 //   when LO_ALLOW_LOCAL_DEV_STORE=1, with a loud warning on every start.
 //   Without that flag, refuse with instructions.
+import { pgConnectionConfig } from "./pg-config";
 import {
   FileInviteStore,
   MemoryInviteStore,
@@ -52,6 +59,69 @@ function rowToInvite(row: InviteRow): Invite {
   };
 }
 
+// Mirror of app/db/migrations/001_lo_server.sql, statements only.
+// Keep the two in step: a test compares them.
+export const LO_SERVER_SCHEMA_SQL = `
+create table if not exists lo_invites (
+  id text primary key,
+  email text not null,
+  role text not null check (role in ('contractor', 'accountant', 'verifier', 'issuer', 'lender')),
+  invited_by text not null,
+  token_hash text not null unique,
+  created_at bigint not null,
+  expires_at bigint not null,
+  accountant_expiry bigint,
+  status text not null check (status in ('pending', 'bound', 'expired', 'revoked')),
+  bound_wallet text,
+  bound_at bigint
+);
+
+create index if not exists lo_invites_email_idx
+  on lo_invites (email, created_at desc);
+
+create table if not exists lo_rate_limits (
+  bucket text not null,
+  key text not null,
+  window_start bigint not null,
+  count integer not null,
+  primary key (bucket, key, window_start)
+);
+
+create index if not exists lo_rate_limits_window_idx
+  on lo_rate_limits (window_start);
+`;
+
+// Schema creation runs once per query function, before the first real
+// query through it, shared by every Postgres store built on that
+// function. Concurrent first uses await the same promise. A failed
+// attempt is forgotten, so the next use retries instead of the store
+// being poisoned for the life of the process by one transient error.
+const schemaReadyByQuery = new WeakMap<QueryFn, Promise<void>>();
+
+export function ensureLoServerSchema(query: QueryFn): Promise<void> {
+  let ready = schemaReadyByQuery.get(query);
+  if (!ready) {
+    ready = query(LO_SERVER_SCHEMA_SQL).then(
+      () => undefined,
+      (error) => {
+        schemaReadyByQuery.delete(query);
+        throw error;
+      },
+    );
+    schemaReadyByQuery.set(query, ready);
+  }
+  return ready;
+}
+
+async function runQuery(
+  query: QueryFn,
+  text: string,
+  params?: unknown[],
+): Promise<{ rows: Array<Record<string, unknown>> }> {
+  await ensureLoServerSchema(query);
+  return query(text, params);
+}
+
 const INVITE_COLUMNS =
   "id, email, role, invited_by, token_hash, created_at, expires_at, accountant_expiry, status, bound_wallet, bound_at";
 
@@ -60,7 +130,7 @@ export class PostgresInviteStore implements InviteStore {
   constructor(private query: QueryFn) {}
 
   async put(invite: Invite): Promise<void> {
-    await this.query(
+    await runQuery(this.query, 
       `insert into lo_invites (${INVITE_COLUMNS})
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        on conflict (id) do update set
@@ -101,7 +171,7 @@ export class PostgresInviteStore implements InviteStore {
     // and returns it; every other bind matches no row and returns
     // null. An unconditional upsert here would let the last writer
     // win and silently rebind the invite to another wallet.
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `update lo_invites set status = 'bound', bound_wallet = $2, bound_at = $3
        where token_hash = $1 and status = 'pending'
        returning ${INVITE_COLUMNS}`,
@@ -114,7 +184,7 @@ export class PostgresInviteStore implements InviteStore {
     // Same conditional shape as bindIfPending: only a still-pending
     // row moves to expired, so an expiry write can never overwrite a
     // bind that landed on another instance.
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `update lo_invites set status = 'expired'
        where token_hash = $1 and status = 'pending'
        returning ${INVITE_COLUMNS}`,
@@ -124,7 +194,7 @@ export class PostgresInviteStore implements InviteStore {
   }
 
   async getByTokenHash(tokenHash: string): Promise<Invite | null> {
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `select ${INVITE_COLUMNS} from lo_invites where token_hash = $1`,
       [tokenHash],
     );
@@ -132,7 +202,7 @@ export class PostgresInviteStore implements InviteStore {
   }
 
   async getById(id: string): Promise<Invite | null> {
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `select ${INVITE_COLUMNS} from lo_invites where id = $1`,
       [id],
     );
@@ -140,7 +210,7 @@ export class PostgresInviteStore implements InviteStore {
   }
 
   async getByEmail(email: string): Promise<Invite | null> {
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `select ${INVITE_COLUMNS} from lo_invites where email = $1 order by created_at desc limit 1`,
       [email.trim().toLowerCase()],
     );
@@ -148,7 +218,7 @@ export class PostgresInviteStore implements InviteStore {
   }
 
   async list(): Promise<Invite[]> {
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `select ${INVITE_COLUMNS} from lo_invites order by created_at desc`,
     );
     return rows.map(rowToInvite);
@@ -169,7 +239,7 @@ export class PostgresRateLimitStore implements RateLimitStore {
     const windowStart = Math.floor(nowMs / windowMs) * windowMs;
     // One atomic upsert: the count after this hit decides. Concurrent
     // instances cannot both slip under the limit.
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       `insert into lo_rate_limits (bucket, key, window_start, count)
        values ($1, $2, $3, 1)
        on conflict (bucket, key, window_start)
@@ -224,7 +294,10 @@ let cachedQuery: QueryFn | null = null;
 async function postgresQuery(databaseUrl: string): Promise<QueryFn> {
   if (cachedQuery) return cachedQuery;
   const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+  // Explicit TLS config: see lib/pg-config.ts. Render and Neon hosts
+  // and sslmode=require get TLS without chain verification,
+  // verify-full keeps verification, localhost gets no TLS.
+  const pool = new Pool({ ...pgConnectionConfig(databaseUrl), max: 5 });
   cachedQuery = async (text, params) => {
     const result = await pool.query(text, params as never[]);
     return { rows: result.rows as Array<Record<string, unknown>> };
@@ -255,7 +328,7 @@ export function selectStores(
   }
   if (env.NODE_ENV === "production") {
     throw new Error(
-      "DATABASE_URL is not set. Refusing to run invites and rate limits from process memory in production. Set DATABASE_URL and apply app/db/migrations/001_lo_server.sql.",
+      "DATABASE_URL is not set. Refusing to run invites and rate limits from process memory in production. Set DATABASE_URL; the schema is created automatically on first use.",
     );
   }
   if (env.LO_ALLOW_LOCAL_DEV_STORE !== "1") {

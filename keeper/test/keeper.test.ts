@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseConfig, assertChainAllowed } from "../src/config.js";
 import { Keeper, type ChainClient, type ScheduleInfo } from "../src/keeper.js";
 import { MemoryStore, PostgresStore } from "../src/store.js";
+import { pgConnectionConfig } from "../src/pg-config.js";
 import { sanitize } from "../src/logger.js";
 
 const PAYER = "0x2222222222222222222222222222222222222222";
@@ -471,6 +472,7 @@ describe("keeper payer discovery, opt-in and durable store", () => {
   it("PostgresStore round-trips a record through the query function", async () => {
     const rows = new Map<string, Record<string, unknown>>();
     const store = new PostgresStore(async (text, params) => {
+      if (text.includes("create table if not exists")) return { rows: [] };
       if (text.startsWith("select")) {
         const row = rows.get(String(params?.[0]));
         return { rows: row ? [row] : [] };
@@ -487,5 +489,43 @@ describe("keeper payer discovery, opt-in and durable store", () => {
       txHash: "0xabc",
       updatedAt: 123,
     });
+  });
+});
+
+describe("keeper postgres config and auto-schema", () => {
+  it("pg config matches the app helper shapes", () => {
+    expect(
+      pgConnectionConfig("postgres://user:pass@dpg-example-a.oregon-postgres.render.com/lo").ssl,
+    ).toEqual({ rejectUnauthorized: false });
+    const neon = pgConnectionConfig(
+      "postgres://user:pass@ep-example.aws.neon.tech/lo?sslmode=require",
+    );
+    expect(neon.ssl).toEqual({ rejectUnauthorized: false });
+    expect(neon.connectionString).not.toContain("sslmode");
+    expect(
+      pgConnectionConfig("postgres://user:pass@db.example.com/lo?sslmode=verify-full").ssl,
+    ).toEqual({ rejectUnauthorized: true });
+    expect(
+      pgConnectionConfig("postgres://user:pass@localhost:5432/lo?sslmode=require").ssl,
+    ).toBeUndefined();
+  });
+
+  it("schema runs once before the first query and retries after a failure", async () => {
+    let schemaAttempts = 0;
+    const calls: string[] = [];
+    const store = new PostgresStore(async (text) => {
+      calls.push(text);
+      if (text.includes("create table if not exists lo_keeper_jobs")) {
+        schemaAttempts += 1;
+        if (schemaAttempts === 1) throw new Error("connection refused");
+      }
+      return { rows: [] };
+    });
+    await expect(store.get("epoch-close:0")).rejects.toThrow("connection refused");
+    await expect(store.get("epoch-close:0")).resolves.toBeNull();
+    await store.put({ key: "epoch-close:0", status: "done", txHash: null, updatedAt: 1 });
+    expect(schemaAttempts).toBe(2);
+    expect(calls[0]).toContain("create table if not exists lo_keeper_jobs");
+    expect(calls[2]).toContain("select");
   });
 });

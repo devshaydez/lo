@@ -6,6 +6,7 @@ import { assertChainAllowed, parseConfig } from "./config.js";
 import { Keeper } from "./keeper.js";
 import { ViemChainClient } from "./chain.js";
 import { FileStore, MemoryStore, PostgresStore, type IdempotencyStore } from "./store.js";
+import { pgConnectionConfig } from "./pg-config.js";
 import { log } from "./logger.js";
 import { preferIpv4FirstDns } from "./node-runtime.js";
 
@@ -23,20 +24,17 @@ async function selectStore(
   if (databaseUrl && databaseUrl.trim()) {
     const { Client } = await import("pg");
     // One long-lived connection holds the lock and runs the queries.
-    const client = new Client({ connectionString: databaseUrl.trim() });
+    // Explicit TLS config: see pg-config.ts. Render and Neon hosts and
+    // sslmode=require get TLS without chain verification, verify-full
+    // keeps verification, localhost gets no TLS.
+    const client = new Client(pgConnectionConfig(databaseUrl));
     await client.connect();
     const lock = await client.query("select pg_try_advisory_lock(727001) as locked");
     if (!lock.rows[0]?.locked) {
       throw new Error("Another Lo keeper instance holds the lock. Run one keeper only. Exiting.");
     }
-    await client.query(
-      `create table if not exists lo_keeper_jobs (
-         key text primary key,
-         status text not null check (status in ('claimed', 'done', 'failed')),
-         tx_hash text,
-         updated_at bigint not null
-       )`,
-    );
+    // The lo_keeper_jobs table is created by PostgresStore on first
+    // use, so a fresh hosted database needs no manual migration step.
     return new PostgresStore(async (text, params) => {
       const result = await client.query(text, params as never[]);
       return { rows: result.rows as Array<Record<string, unknown>> };

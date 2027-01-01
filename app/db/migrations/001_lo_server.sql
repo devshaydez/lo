@@ -1,6 +1,7 @@
 -- Lo server durable store, migration 001.
--- Apply once against the Postgres database named by DATABASE_URL before
--- the app serves invites, lookup, bind or drip traffic:
+-- The app creates this schema automatically on first use (see
+-- LO_SERVER_SCHEMA_SQL in app/lib/store.ts, kept in step with this
+-- file by a test), so applying it by hand is optional:
 --   psql "$DATABASE_URL" -f app/db/migrations/001_lo_server.sql
 -- No amounts are stored here. Invite tokens are stored as sha256 hashes
 -- only, exactly as in the dev stores.

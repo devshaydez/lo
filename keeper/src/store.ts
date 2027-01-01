@@ -57,13 +57,53 @@ export type QueryFn = (
 ) => Promise<{ rows: Array<Record<string, unknown>> }>;
 
 // Durable store in Postgres, so a redeploy or restart on a host with an
-// ephemeral disk keeps every claim and the epoch cadence. Schema in
-// keeper/db/001_keeper_state.sql. Run one keeper instance only; index.ts
-// holds an advisory lock to enforce that.
+// ephemeral disk keeps every claim and the epoch cadence. The table is
+// created automatically on first use (create table if not exists,
+// mirroring keeper/db/001_keeper_state.sql), so a fresh hosted
+// database needs no manual migration step. Creation runs once per
+// query function and a failed attempt is retried on the next use
+// instead of poisoning the store for the life of the process. Run one
+// keeper instance only; index.ts holds an advisory lock to enforce
+// that.
+export const KEEPER_SCHEMA_SQL = `
+create table if not exists lo_keeper_jobs (
+  key text primary key,
+  status text not null check (status in ('claimed', 'done', 'failed')),
+  tx_hash text,
+  updated_at bigint not null
+);
+`;
+
+const schemaReadyByQuery = new WeakMap<QueryFn, Promise<void>>();
+
+export function ensureKeeperSchema(query: QueryFn): Promise<void> {
+  let ready = schemaReadyByQuery.get(query);
+  if (!ready) {
+    ready = query(KEEPER_SCHEMA_SQL).then(
+      () => undefined,
+      (error) => {
+        schemaReadyByQuery.delete(query);
+        throw error;
+      },
+    );
+    schemaReadyByQuery.set(query, ready);
+  }
+  return ready;
+}
+
+async function runQuery(
+  query: QueryFn,
+  text: string,
+  params?: unknown[],
+): Promise<{ rows: Array<Record<string, unknown>> }> {
+  await ensureKeeperSchema(query);
+  return query(text, params);
+}
+
 export class PostgresStore implements IdempotencyStore {
   constructor(private query: QueryFn) {}
   async get(key: string): Promise<JobRecord | null> {
-    const { rows } = await this.query(
+    const { rows } = await runQuery(this.query, 
       "select key, status, tx_hash, updated_at from lo_keeper_jobs where key = $1",
       [key],
     );
@@ -77,7 +117,7 @@ export class PostgresStore implements IdempotencyStore {
     };
   }
   async put(record: JobRecord): Promise<void> {
-    await this.query(
+    await runQuery(this.query, 
       `insert into lo_keeper_jobs (key, status, tx_hash, updated_at)
        values ($1, $2, $3, $4)
        on conflict (key) do update set
