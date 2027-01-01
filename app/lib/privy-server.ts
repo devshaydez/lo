@@ -17,6 +17,11 @@ export type PrivySession = {
   email: string | null;
   walletAddresses: string[];
   devFallback: boolean;
+  // True only when email and walletAddresses came from the Privy
+  // profile read with the app secret. False for the JWKS-only drip
+  // session and for the local dev fallback, where walletAddresses is
+  // empty or header supplied and must not be treated as verified.
+  profileVerified: boolean;
 };
 
 export class PrivyAuthError extends Error {
@@ -191,30 +196,49 @@ async function fetchProfile(
 export async function verifyPrivySession(
   request: Request,
   env: PrivyEnv = process.env,
-  deps: { fetchFn?: FetchFn; nowSeconds?: number } = {},
+  deps: {
+    fetchFn?: FetchFn;
+    nowSeconds?: number;
+    // "required" (default) is for routes that need the verified email
+    // or profile wallets and fails closed without the app secret.
+    // "if-configured" is the drip route: JWKS verification alone is
+    // enough when no secret is set, and the profile is still read
+    // when one is.
+    profile?: "required" | "if-configured";
+  } = {},
 ): Promise<PrivySession> {
   const appId = (env.PRIVY_APP_ID ?? env.NEXT_PUBLIC_PRIVY_APP_ID ?? "").trim();
   const appSecret = (env.PRIVY_APP_SECRET ?? "").trim();
   const production = env.NODE_ENV === "production";
+  const profileRequired = deps.profile !== "if-configured";
 
-  if (!appId || !appSecret) {
-    if (!production && env.LO_ALLOW_LOCAL_DEV_AUTH === "1") {
-      const email = (request.headers.get("x-lo-dev-email") ?? "").trim().toLowerCase();
-      const wallet = (request.headers.get("x-lo-dev-wallet") ?? "").trim();
-      if (!email) {
-        throw new PrivyAuthError(
-          "Local dev auth is on but no x-lo-dev-email header was sent.",
-        );
-      }
-      console.warn(
-        "[lo] WARNING: LO_ALLOW_LOCAL_DEV_AUTH=1, accepting a local dev identity header. Never use this in production.",
+  const header = request.headers.get("authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+
+  const devSession = (): PrivySession | null => {
+    if (production || env.LO_ALLOW_LOCAL_DEV_AUTH !== "1") return null;
+    const email = (request.headers.get("x-lo-dev-email") ?? "").trim().toLowerCase();
+    const wallet = (request.headers.get("x-lo-dev-wallet") ?? "").trim();
+    if (!email) return null;
+    console.warn(
+      "[lo] WARNING: LO_ALLOW_LOCAL_DEV_AUTH=1, accepting a local dev identity header. Never use this in production.",
+    );
+    return {
+      userId: `dev:${email}`,
+      email,
+      walletAddresses: wallet ? [wallet] : [],
+      devFallback: true,
+      profileVerified: false,
+    };
+  };
+
+  if (!appId || (profileRequired && !appSecret)) {
+    const dev = devSession();
+    if (dev) return dev;
+    if (!production && env.LO_ALLOW_LOCAL_DEV_AUTH === "1" && !appId) {
+      throw new PrivyAuthError(
+        "Local dev auth is on but no x-lo-dev-email header was sent.",
       );
-      return {
-        userId: `dev:${email}`,
-        email,
-        walletAddresses: wallet ? [wallet] : [],
-        devFallback: true,
-      };
     }
     throw new PrivyAuthError(
       production
@@ -224,15 +248,30 @@ export async function verifyPrivySession(
     );
   }
 
-  const header = request.headers.get("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) {
+    // Local dev drip calls carry the dev identity header instead of a
+    // token, only while no secret is configured. A real caller with
+    // no token is simply unauthenticated.
+    const dev = appSecret ? null : devSession();
+    if (dev) return dev;
     throw new PrivyAuthError("A verified Privy session is required. Sign in first.");
   }
   const fetchFn: FetchFn =
     deps.fetchFn ?? ((url, init) => fetch(url, init) as ReturnType<FetchFn>);
   const nowSeconds = deps.nowSeconds ?? Math.floor(Date.now() / 1000);
   const { userId } = await verifyToken(token, appId, fetchFn, nowSeconds);
+  if (!appSecret) {
+    // Drip only, enforced by the profileRequired check above: the
+    // token subject is verified, nothing else is claimed. Wallet
+    // ownership comes from the signature proof in lib/drip.ts.
+    return {
+      userId,
+      email: null,
+      walletAddresses: [],
+      devFallback: false,
+      profileVerified: false,
+    };
+  }
   const profile = await fetchProfile(userId, appId, appSecret, fetchFn);
-  return { userId, ...profile, devFallback: false };
+  return { userId, ...profile, devFallback: false, profileVerified: true };
 }

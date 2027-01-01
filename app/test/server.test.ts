@@ -23,7 +23,8 @@ import {
   verifyPrivySession,
   type FetchFn,
 } from "../lib/privy-server";
-import { runDrip } from "../lib/drip";
+import { dripProofMessage, runDrip, verifyDripProof } from "../lib/drip";
+import { privateKeyToAccount } from "viem/accounts";
 
 const WALLET = "0x1111111111111111111111111111111111111111";
 
@@ -373,6 +374,7 @@ describe("privy session verification", () => {
     expect(session.email).toBe("person@example.com");
     expect(session.walletAddresses).toEqual([WALLET]);
     expect(session.devFallback).toBe(false);
+    expect(session.profileVerified).toBe(true);
   });
 
   it("rejects expired, wrong audience and missing tokens", async () => {
@@ -476,6 +478,64 @@ describe("privy session verification", () => {
     expect(error.status).toBe(503);
   });
 
+  it("drip session without the secret: unauthenticated is 401, not 503", async () => {
+    const error = await verifyPrivySession(
+      new Request("http://localhost/api/drip", { method: "POST" }),
+      { NODE_ENV: "production", PRIVY_APP_ID: "app-1" },
+      { profile: "if-configured" },
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(PrivyAuthError);
+    expect(error.status).toBe(401);
+  });
+
+  it("drip session without the secret verifies the token by JWKS only, no profile read", async () => {
+    const now = 1_800_000_000;
+    const { token, fetchFn: baseFetch } = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "did:privy:user1",
+      exp: now + 3600,
+    });
+    let profileCalls = 0;
+    const fetchFn: FetchFn = async (url, init) => {
+      if (!url.endsWith("/jwks.json")) profileCalls += 1;
+      return baseFetch(url, init);
+    };
+    const session = await verifyPrivySession(
+      new Request("http://localhost/api/drip", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      { NODE_ENV: "production", PRIVY_APP_ID: "app-1" },
+      { fetchFn, nowSeconds: now, profile: "if-configured" },
+    );
+    expect(session.userId).toBe("did:privy:user1");
+    expect(session.email).toBeNull();
+    expect(session.walletAddresses).toEqual([]);
+    expect(session.profileVerified).toBe(false);
+    expect(profileCalls).toBe(0);
+  });
+
+  it("email routes still fail closed without the secret, even with a valid token", async () => {
+    const now = 1_800_000_000;
+    const { token, fetchFn } = await signedToken({
+      iss: "privy.io",
+      aud: "app-1",
+      sub: "did:privy:user1",
+      exp: now + 3600,
+    });
+    const error = await verifyPrivySession(
+      new Request("http://localhost/api/invites/bind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      { NODE_ENV: "production", PRIVY_APP_ID: "app-1" },
+      { fetchFn, nowSeconds: now },
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(PrivyAuthError);
+    expect(error.status).toBe(503);
+  });
+
   it("local dev auth works only outside production with the explicit flag", async () => {
     const session = await verifyPrivySession(
       new Request("http://localhost", {
@@ -494,11 +554,33 @@ describe("drip guards", () => {
     LO_FAUCET_PRIVATE_KEY: "test-key-not-real",
     BSC_TESTNET_RPC_URL: "http://localhost:8545",
   };
+  // Real signer accounts: the drip proof must recover to the
+  // recipient, so the session wallet is a key this test controls.
+  // Test keys only, never funded anywhere.
+  const accounts = [1, 2, 3].map((n) =>
+    privateKeyToAccount(`0x${n.toString(16).padStart(64, "0")}` as `0x${string}`),
+  );
+  const NOW = 1_800_000_000;
+  async function proofFor(
+    account: (typeof accounts)[number],
+    userId = "u1",
+    issuedAt = NOW,
+    address = account.address,
+  ) {
+    return {
+      proofIssuedAt: issuedAt,
+      proofSignature: await account.signMessage({
+        message: dripProofMessage(userId, address, issuedAt),
+      }),
+      nowSeconds: NOW,
+    };
+  }
   const session = {
     userId: "u1",
     email: "a@example.com",
-    walletAddresses: [WALLET],
+    walletAddresses: [accounts[0].address],
     devFallback: false,
+    profileVerified: true,
   };
 
   function stores() {
@@ -513,7 +595,8 @@ describe("drip guards", () => {
     const result = await runDrip({
       env,
       session,
-      address: WALLET,
+      address: accounts[0].address,
+      ...(await proofFor(accounts[0])),
       stores: stores(),
       deps: {
         getBalance: async () => 2_000_000_000_000_000n,
@@ -532,7 +615,8 @@ describe("drip guards", () => {
     const result = await runDrip({
       env,
       session,
-      address: WALLET,
+      address: accounts[0].address,
+      ...(await proofFor(accounts[0])),
       stores: stores(),
       deps: {
         // Spent most of a 0.005 drip: 0.001 tBNB left.
@@ -544,11 +628,12 @@ describe("drip guards", () => {
     expect(result).toEqual({ ok: true, hash: "0x" + "e".repeat(64) });
   });
 
-  it("refuses a recipient outside the verified session wallets", async () => {
+  it("refuses a recipient outside the verified session wallets, even with a valid proof", async () => {
     const result = await runDrip({
       env,
       session,
-      address: "0x2222222222222222222222222222222222222222",
+      address: accounts[1].address,
+      ...(await proofFor(accounts[1])),
       stores: stores(),
       deps: {
         getBalance: async () => 0n,
@@ -563,7 +648,8 @@ describe("drip guards", () => {
     const result = await runDrip({
       env: { ...env, LO_DRIP_ALLOW_TESTNET: "" },
       session,
-      address: WALLET,
+      address: accounts[0].address,
+      ...(await proofFor(accounts[0])),
       stores: stores(),
       deps: {
         getBalance: async () => 0n,
@@ -578,7 +664,8 @@ describe("drip guards", () => {
     const result = await runDrip({
       env,
       session,
-      address: WALLET,
+      address: accounts[0].address,
+      ...(await proofFor(accounts[0])),
       stores: stores(),
       deps: {
         getBalance: async () => 0n,
@@ -590,11 +677,7 @@ describe("drip guards", () => {
   });
 
   it("serialises concurrent drips so sends never overlap on the faucet key", async () => {
-    const wallets = [
-      "0x1111111111111111111111111111111111111111",
-      "0x2222222222222222222222222222222222222222",
-      "0x3333333333333333333333333333333333333333",
-    ];
+    const wallets = accounts.map((a) => a.address);
     const multiSession = { ...session, walletAddresses: wallets };
     const sharedStores = stores();
     let activeSends = 0;
@@ -612,9 +695,17 @@ describe("drip guards", () => {
       },
       waitReceipt: async () => ({ status: "success" as const }),
     };
+    const proofs = await Promise.all(accounts.map((a) => proofFor(a)));
     const results = await Promise.all(
-      wallets.map((address) =>
-        runDrip({ env, session: multiSession, address, stores: sharedStores, deps }),
+      wallets.map((address, i) =>
+        runDrip({
+          env,
+          session: multiSession,
+          address,
+          ...proofs[i],
+          stores: sharedStores,
+          deps,
+        }),
       ),
     );
     expect(maxActiveSends).toBe(1);
@@ -625,21 +716,31 @@ describe("drip guards", () => {
   });
 
   it("a failing send does not block the next drip in the queue", async () => {
-    const wallets = [WALLET, "0x2222222222222222222222222222222222222222"];
+    const wallets = [accounts[0].address, accounts[1].address];
     const multiSession = { ...session, walletAddresses: wallets };
     const sharedStores = stores();
     const deps = {
       getBalance: async () => 0n,
       sendDrip: async (address: string) => {
         await new Promise((resolve) => setTimeout(resolve, 5));
-        if (address === WALLET) throw new Error("nonce too low");
+        if (address === accounts[0].address) throw new Error("nonce too low");
         return "0x" + "c".repeat(64);
       },
       waitReceipt: async () => ({ status: "success" as const }),
     };
+    const proofs = await Promise.all(
+      [accounts[0], accounts[1]].map((a) => proofFor(a)),
+    );
     const [failed, next] = await Promise.all(
-      wallets.map((address) =>
-        runDrip({ env, session: multiSession, address, stores: sharedStores, deps }),
+      wallets.map((address, i) =>
+        runDrip({
+          env,
+          session: multiSession,
+          address,
+          ...proofs[i],
+          stores: sharedStores,
+          deps,
+        }),
       ),
     );
     expect(failed).toMatchObject({ ok: false, status: 502 });
@@ -663,15 +764,94 @@ describe("drip guards", () => {
     // The balance check runs inside the queue, so the second drip
     // re-reads the balance after the first has landed and is refused
     // instead of double dripping the same address.
+    const proof = await proofFor(accounts[0]);
     const results = await Promise.all([
-      runDrip({ env, session, address: WALLET, stores: sharedStores, deps }),
-      runDrip({ env, session, address: WALLET, stores: sharedStores, deps }),
+      runDrip({
+        env,
+        session,
+        address: accounts[0].address,
+        ...proof,
+        stores: sharedStores,
+        deps,
+      }),
+      runDrip({
+        env,
+        session,
+        address: accounts[0].address,
+        ...proof,
+        stores: sharedStores,
+        deps,
+      }),
     ]);
     expect(sends).toBe(1);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
     expect(results.filter((r) => !r.ok)).toEqual([
       expect.objectContaining({ ok: false, status: 409 }),
     ]);
+  });
+
+  it("proof message format is exact and a valid proof drips with no app secret profile", async () => {
+    expect(dripProofMessage("did:privy:user1", accounts[0].address, NOW)).toBe(
+      `Lo drip proof\nuser:did:privy:user1\naddress:${accounts[0].address.toLowerCase()}\nissued:${NOW}`,
+    );
+    // JWKS-only session as verifyPrivySession returns it when
+    // PRIVY_APP_SECRET is unset: no email, no profile wallets.
+    const noSecretSession = {
+      userId: "u1",
+      email: null,
+      walletAddresses: [],
+      devFallback: false,
+      profileVerified: false,
+    };
+    const result = await runDrip({
+      env,
+      session: noSecretSession,
+      address: accounts[0].address,
+      ...(await proofFor(accounts[0])),
+      stores: stores(),
+      deps: {
+        getBalance: async () => 0n,
+        sendDrip: async () => "0x" + "f".repeat(64),
+        waitReceipt: async () => ({ status: "success" }),
+      },
+    });
+    expect(result).toEqual({ ok: true, hash: "0x" + "f".repeat(64) });
+  });
+
+  it("proof signed by a different wallet than the recipient is refused", async () => {
+    const proof = await proofFor(accounts[1], "u1", NOW, accounts[0].address);
+    const result = await verifyDripProof({
+      session,
+      address: accounts[0].address,
+      ...proof,
+    });
+    expect(result).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it("proof issued more than five minutes either way is stale", async () => {
+    for (const issuedAt of [NOW - 301, NOW + 301]) {
+      const proof = await proofFor(accounts[0], "u1", issuedAt);
+      const result = await verifyDripProof({
+        session,
+        address: accounts[0].address,
+        ...proof,
+      });
+      expect(result).toMatchObject({ ok: false, status: 401 });
+    }
+    const fresh = await proofFor(accounts[0], "u1", NOW - 300);
+    await expect(
+      verifyDripProof({ session, address: accounts[0].address, ...fresh }),
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it("proof signed for a different user cannot be replayed under this session", async () => {
+    const proof = await proofFor(accounts[0], "did:privy:someone-else");
+    const result = await verifyDripProof({
+      session,
+      address: accounts[0].address,
+      ...proof,
+    });
+    expect(result).toMatchObject({ ok: false, status: 403 });
   });
 });
 
