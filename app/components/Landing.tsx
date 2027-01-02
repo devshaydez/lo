@@ -48,7 +48,7 @@ function RevealDots({ a }: { a: Actions }) {
       if (++n > 12) {
         clearInterval(t);
         setText('••••••');
-        a.signIn('contractor', 'Sign in to decrypt your balance. There is no wallet to manage.');
+        a.signIn('contractor', 'Sign in to decrypt your balance.');
       }
     }, 70);
   };
@@ -76,7 +76,7 @@ export default function Landing({ S, a }: { S: Store; a: Actions }) {
         <div className="split rv">
           <div style={{ maxWidth: 440, zIndex: 1 }}>
             <h2>Paid.<br />Private.<br />Provable.</h2>
-            <p>Amounts, balances, vendor lists and spending limits are encrypted on BNB Smart Chain testnet using Zama FHE. Sign in with email or Google, with no wallet screens.</p><br />
+            <p>Amounts, balances, vendor lists and spending limits are encrypted on BNB Smart Chain testnet using Zama FHE. Sign in with email, Google, or your own wallet.</p><br />
             <a className="btn" href="#contractor">Open contractor</a>
           </div>
           <div className="phone">
@@ -90,7 +90,7 @@ export default function Landing({ S, a }: { S: Store; a: Actions }) {
       <section className="pin"><div className="st">
         <div className="ball"><i /><h2>Data protection</h2><p>Amounts, balances and limits are encrypted on-chain with Zama FHE.</p></div>
         <div className="duo">
-          <div><div className="radar"><i /><i /><i /></div><h3>No wallet to manage</h3><p>Sign in with email or Google. Your account is created for you.</p></div>
+          <div><div className="radar"><i /><i /><i /></div><h3>Your choice of sign-in</h3><p>Email or Google creates your account. Your own wallet brings its funds and history.</p></div>
           <div>
             <div className="lattice"><u /><u /><u /><u /><b><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#000" strokeWidth="2" aria-hidden="true"><path d="M6 11h12v9H6zM9 11V8a3 3 0 016 0v3" /></svg></b></div>
             <h3>The pool lends blind</h3><p>It advances money without ever seeing an amount.</p>

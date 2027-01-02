@@ -7,7 +7,7 @@ Status: contracts deployed once on BSC testnet on 2026-12-31 with wiring read-ba
 Lo is four pieces around one confidential token:
 
 - Contracts C1 to C10 in `contracts/`, Solidity with @fhevm/solidity 0.14.9, amounts as euint64 with 6 decimals.
-- Next.js role app in `app/`, Privy email and Google embedded wallets, no wallet UI, visibility panel on every action.
+- Next.js role app in `app/`, Privy email, Google, and external wallet sign-in (embedded wallet for email/Google, connected address is the identity for wallet sign-in, auto-drip embedded only), visibility panel on every action.
 - Keeper in `keeper/`, a Node service that executes due schedules and finalizes public totals. It decrypts nothing.
 - Evidence tools: `audit/leak-audit.ts` and `cli/verify.ts`, both read-only and keyless.
 
@@ -49,7 +49,7 @@ Reads schedule state, executes due schedules strictly before operator expiry wit
 
 ## Evidence
 
-- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 260 source, 298 executed.
+- Contract, app, keeper and CLI tests run in CI on every push to main. Counts reconciled source against executed in docs/EVIDENCE.md: 263 source, 301 executed.
 - docs/GAS.md and docs/gas-local.json carry local mock HCU measurements, mock labeled until testnet re-measurement.
 - docs/LEAK_AUDIT.md carries the local mock leak table with honest LEAKS rows.
 - `npm run verify` checks deployments.json against the chain. Before deployment it reports that nothing is deployed and exits 0.

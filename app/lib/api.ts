@@ -25,7 +25,7 @@ export type Data = {
 };
 export type LoApi = {
   /** No email means Google. Resolve once signed in; throw to show the message in the popup. */
-  signIn(email?: string): Promise<void>;
+  signIn(email?: string, method?: 'wallet'): Promise<void>;
   load(): Promise<Data>;
   /** Call onTx once per confirmed transaction. Throw to show the error state. */
   send(action: string, values: Record<string, unknown>, count: number, onTx: (hash: string) => void): Promise<void>;
@@ -467,7 +467,7 @@ export function signOut(): void {
   getApiBridge()?.logout();
 }
 
-async function signIn(email?: string): Promise<void> {
+async function signIn(email?: string, method?: 'wallet'): Promise<void> {
   const config = getAppConfig();
   if (!config.signInConfigured) {
     throw new Error('Sign-in is not configured yet.');
@@ -476,7 +476,7 @@ async function signIn(email?: string): Promise<void> {
   const bridge = await waitForBridgeReady(config, 10000);
   if (!bridge) throw new Error('Sign-in is not ready yet. Try again in a moment.');
   if (bridge.authenticated && bridge.wallet.ready) return;
-  bridge.login(email || undefined);
+  bridge.login(email || undefined, method);
   const start = Date.now();
   while (Date.now() - start < 5 * 60 * 1000) {
     const current = getApiBridge();
@@ -492,7 +492,7 @@ function requireWallet() {
   const bridge = getApiBridge();
   const wallet = bridge?.wallet;
   if (!bridge?.authenticated || !wallet?.ready || !wallet.senderAddress) {
-    throw new Error('Sign in with email or Google first.');
+    throw new Error('Sign in with email, Google, or wallet first.');
   }
   return wallet;
 }

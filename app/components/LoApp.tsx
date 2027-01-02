@@ -45,9 +45,9 @@ export default function LoApp() {
     if (to !== undefined) next.current = to;
     show({ type: 'auth', sub, key: ++opened.current });
   };
-  const signedIn = async (email?: string) => {
+  const signedIn = async (email?: string, method?: 'wallet') => {
     dialog.current?.close();
-    try { await api.signIn(email); } catch (x) { signIn(undefined, (x as Error).message); return; }
+    try { await api.signIn(email, method); } catch (x) { signIn(undefined, (x as Error).message); return; }
     S.u = true;
     refresh();
     dialog.current?.close();

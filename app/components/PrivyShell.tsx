@@ -7,13 +7,17 @@ import { LoWalletProvider, type LoWallet } from "./wallet-context";
 import { BSC_TESTNET_CHAIN_ID } from "../lib/config";
 import { requestDrip } from "../lib/drip-client";
 import { registerApiBridge } from "../lib/api-bridge";
+import { isWalletOnlyLogin, pickActiveWallet } from "../lib/wallet-identity";
 
 function Inner({ children }: { children: ReactNode }) {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   const { wallets } = useWallets();
   const { sendTransaction } = useSendTransaction();
   const embeddedWallet = wallets.find((w) => w.walletClientType === "privy");
-  const embedded = embeddedWallet ?? wallets[0];
+  // Identity per lib/wallet-identity: wallet sign-in keeps its own
+  // address, funds and history; email/Google uses the embedded one.
+  const embedded = pickActiveWallet(wallets, isWalletOnlyLogin(user as any));
+  const isExternal = Boolean(embedded && embedded.walletClientType !== "privy");
 
   // Auto-drip once per embedded wallet address after sign-in, so a
   // fresh wallet holds tBNB gas before the first action. Silent on
@@ -71,7 +75,7 @@ function Inner({ children }: { children: ReactNode }) {
     authenticated: Boolean(authenticated),
     senderAddress: embedded?.address ?? null,
     email: typeof email === "string" ? email : null,
-    signIn: () => login(),
+    signIn: () => login({ loginMethods: ["email", "google", "wallet"] }),
     signOut: () => void logout(),
     sendTransaction: async ({ to, data, sponsor }) => {
       const result = await sendTransaction(
@@ -81,7 +85,7 @@ function Inner({ children }: { children: ReactNode }) {
           chainId: BSC_TESTNET_CHAIN_ID,
         },
         // Sponsor only when the env flag is on. Drip is the primary path.
-        { sponsor, address: embedded?.address },
+        { sponsor: sponsor && !isExternal, address: embedded?.address },
       );
       return result.hash;
     },
@@ -105,13 +109,15 @@ function Inner({ children }: { children: ReactNode }) {
       ready: Boolean(ready),
       authenticated: Boolean(authenticated),
       wallet,
-      login: (email?: string) =>
-        email
-          ? login({
-              loginMethods: ["email"],
-              prefill: { type: "email", value: email },
-            })
-          : login({ loginMethods: ["google"] }),
+      login: (email?: string, method?: "wallet") =>
+        method === "wallet"
+          ? login({ loginMethods: ["wallet"] })
+          : email
+            ? login({
+                loginMethods: ["email"],
+                prefill: { type: "email", value: email },
+              })
+            : login({ loginMethods: ["google"] }),
       logout: () => void logout(),
     });
   });
@@ -131,7 +137,7 @@ export function PrivyShell({
     <PrivyProvider
       appId={appId}
       config={{
-        loginMethods: ["email", "google"],
+        loginMethods: ["email", "google", "wallet"],
         appearance: { theme: "light", accentColor: "#14532d" },
         embeddedWallets: {
           ethereum: { createOnLogin: "users-without-wallets" },

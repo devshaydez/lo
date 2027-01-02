@@ -10,7 +10,9 @@ export type ApiBridge = {
   authenticated: boolean;
   wallet: LoWallet;
   // No email means Google, matching the supplied sign-in popup.
-  login: (email?: string) => void;
+  // method 'wallet' opens Privy external wallet login; that wallet
+  // address becomes the identity, funds and history included.
+  login: (email?: string, method?: 'wallet') => void;
   logout: () => void;
 };
 

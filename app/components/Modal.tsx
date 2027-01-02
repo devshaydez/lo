@@ -10,7 +10,7 @@ export type ModalState =
   | { type: 'action'; page: string; group: string; i: number; key: number }
   | null;
 
-type Props = { state: ModalState; S: Store; a: Actions; close: () => void; signedIn: (email?: string) => void };
+type Props = { state: ModalState; S: Store; a: Actions; close: () => void; signedIn: (email?: string, method?: 'wallet') => void };
 type Run = { m: number; rows: number; hashes: string[]; error?: string };
 
 function ActionForm({ state, S, a, close }: { state: Extract<ModalState, { type: 'action' }> } & Pick<Props, 'S' | 'a' | 'close'>) {
@@ -78,11 +78,12 @@ const Modal = forwardRef<HTMLDialogElement, Props>(function Modal({ state, S, a,
       {state?.type === 'auth' && (
         <div className="auth" key={state.key}>
           <h2>Sign in to Lo</h2>
-          <p className="sub">{state.sub ?? 'Your account is created for you. There is no wallet to manage.'}</p>
+          <p className="sub">{state.sub ?? 'Sign in with email, Google, or your own wallet. Your funds and history come with your wallet.'}</p>
           <form id="in" onSubmit={(e) => { e.preventDefault(); signedIn(String(new FormData(e.currentTarget).get('email'))); }}>
             <label>Email<input name="email" type="email" required /></label>
             <button className="btn y">Continue with email</button>
             <button type="button" className="chip" onClick={() => signedIn()}>Continue with Google</button>
+            <button type="button" className="chip" onClick={() => signedIn(undefined, 'wallet')}>Continue with wallet</button>
             <button type="button" data-a="x" onClick={close}>Cancel</button>
           </form>
         </div>

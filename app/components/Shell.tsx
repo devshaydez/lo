@@ -19,7 +19,7 @@ export default function Shell({ S, a }: { S: Store; a: Actions }) {
           <span className="chip on">BSC testnet 97, test money</span>
           <div className="row">
             {S.u && S.data.address && <><span className="chip" style={{ userSelect: 'all' }} title="Your Lo account address">{S.data.address.slice(0, 8)}…{S.data.address.slice(-6)}</span><Copy text={S.data.address} label="Copy" /></>}
-            <button className="btn" onClick={() => (S.u ? a.signOut() : a.signIn())}>{S.u ? 'Sign out' : 'Sign in with email or Google'}</button>
+            <button className="btn" onClick={() => (S.u ? a.signOut() : a.signIn())}>{S.u ? 'Sign out' : 'Sign in'}</button>
           </div>
         </div>
         <div className="layout" style={P[p] ? undefined : { gridTemplateColumns: '1fr' }}>
