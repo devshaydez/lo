@@ -1,8 +1,8 @@
 // Server only helpers for invite, lookup, bind and drip routes.
-// Stores come from lib/store.ts: Postgres via DATABASE_URL, or an
+// Stores come from lib/server-store.ts: Postgres via DATABASE_URL, or an
 // explicit local development fallback that production refuses.
 import { timingSafeEqual } from "node:crypto";
-import { getServerStores, type ServerStores } from "./store";
+import { getServerStores, type ServerStores } from "./server-store";
 
 export async function getStores(): Promise<ServerStores> {
   return getServerStores();

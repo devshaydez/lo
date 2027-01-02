@@ -1,24 +1,21 @@
-import type { ReactNode } from "react";
-import "./globals.css";
-import { getAppConfig } from "../lib/deployments";
-import { Shell } from "../components/Shell";
-import { PrivyShell } from "../components/PrivyShell";
+import type { Metadata, Viewport } from 'next';
+import './globals.css';
+import { getAppConfig } from '../lib/deployments';
+import { PrivyShell } from '../components/PrivyShell';
 
-export const metadata = {
-  title: "Lo: private contractor payments and credit",
-  description: "Amounts, balances and limits stay encrypted. Sign in with email or Google.",
-};
+export const metadata: Metadata = { title: 'Lo: private payroll and credit' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover' };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default function Layout({ children }: { children: React.ReactNode }) {
   const config = getAppConfig();
-  const shell = <Shell config={config}>{children}</Shell>;
   return (
     <html lang="en">
+      <head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&family=Poppins:wght@300;400;500;600&display=swap" /></head>
       <body>
         {config.privyAppId ? (
-          <PrivyShell appId={config.privyAppId}>{shell}</PrivyShell>
+          <PrivyShell appId={config.privyAppId}>{children}</PrivyShell>
         ) : (
-          shell
+          children
         )}
       </body>
     </html>

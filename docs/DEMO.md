@@ -1,6 +1,6 @@
 # Demo
 
-Status: pre-deployment. The sign-in preview is live at https://private-lo.vercel.app and the staged probe passed all 8 steps, but there is no end to end demo yet and no video has been recorded. This page is the brief shot list adapted to honest status, ready to record after the approved deployment and end to end run. The app demo screen at /demo is a labeled walkthrough with unavailable states until contracts are deployed.
+Status: pre-deployment. The sign-in preview is live at https://private-lo.vercel.app and the staged probe passed all 8 steps, but there is no end to end demo yet and no video has been recorded. This page is the brief shot list adapted to honest status, ready to record after the approved deployment and end to end run. The app demo screen at #demo is a labeled walkthrough with unavailable states until contracts are deployed.
 
 ## Preconditions before recording
 

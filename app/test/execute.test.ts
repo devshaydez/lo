@@ -621,3 +621,44 @@ describe("manual epoch finalisation", () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe("supplied frontend wiring hooks", () => {
+  it("reports each confirmed hash through onTxHash in order", async () => {
+    const { wallet, deps } = harness();
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "fund")!;
+    const seen: string[] = [];
+    const result = await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields: fieldsFor(action),
+      deps,
+      onTxHash: (hash) => seen.push(hash),
+    });
+    expect(seen).toEqual(result.txHashes);
+    expect(seen).toHaveLength(3);
+  });
+
+  it("income proof accepts a derived payer address without email lookup", async () => {
+    const { sent, wallet, deps } = harness({
+      resolveEmail: async (email) => {
+        if (email === "verifier@example.com") return COUNTERPARTY;
+        throw new Error(`No bound account for ${email}. Nothing was sent.`);
+      },
+    });
+    const action = CONTRACT_ACTIONS.find((a) => a.id === "income-proof")!;
+    const fields = fieldsFor(action);
+    delete fields["payer email"];
+    fields["verifier email"] = "verifier@example.com";
+    fields["payer address"] = "0x4444444444444444444444444444444444444444";
+    const result = await executeContractAction({
+      action,
+      config: testConfig(),
+      wallet,
+      fields,
+      deps,
+    });
+    expect(sent).toHaveLength(1);
+    expect(result.txHashes).toHaveLength(1);
+  });
+});

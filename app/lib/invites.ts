@@ -119,7 +119,7 @@ export class MemoryInviteStore implements InviteStore {
 }
 
 // File backed dev store. Labeled as such everywhere it surfaces. The
-// durable store is Postgres (lib/store.ts); this file store is an
+// durable store is Postgres (lib/server-store.ts); this file store is an
 // explicit local development fallback only and is refused in production.
 // The file holds token hashes only, never raw tokens or amounts.
 export class FileInviteStore implements InviteStore {

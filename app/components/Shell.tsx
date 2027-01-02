@@ -1,82 +1,41 @@
-"use client";
-import type { ReactNode } from "react";
-import Link from "next/link";
-import type { AppConfig } from "../lib/config";
-import { useLoWallet } from "./wallet-context";
+'use client';
+import { R, P, N, PUB } from '@/lib/data';
+import type { Store, Actions } from '@/lib/store';
+import Body from './Body';
+import { Copy, Figure } from './views';
 
-const NAV = [
-  ["/", "Home"],
-  ["/payer", "Payer"],
-  ["/contractor", "Contractor"],
-  ["/issuer", "Issuer"],
-  ["/lender", "Lender"],
-  ["/accountant", "Accountant"],
-  ["/verifier", "Verifier"],
-  ["/verify", "Public verify"],
-  ["/demo", "Demo walkthrough"],
-] as const;
-
-export function Shell({
-  config,
-  children,
-}: {
-  config: AppConfig;
-  children: ReactNode;
-}) {
-  const wallet = useLoWallet();
+export default function Shell({ S, a }: { S: Store; a: Actions }) {
+  const p = S.page!;
   return (
-    <div className="shell">
-      <header>
-        <Link href="/" className="brand">
-          Lo
-        </Link>
-        <span className="tagline">Private contractor payments and credit</span>
-        <nav aria-label="Roles">
-          {NAV.map(([href, label]) => (
-            <Link key={href} href={href}>
-              {label}
-            </Link>
-          ))}
-        </nav>
-        <div className="signin">
-          {!config.signInConfigured ? (
-            <span role="status">Sign-in not configured yet</span>
-          ) : wallet.authenticated ? (
-            <>
-              <span>{wallet.email ?? "Signed in"}</span>
-              {wallet.senderAddress ? (
-                <code className="wallet-address" title="Your Lo account address. Tap to select and copy.">
-                  {wallet.senderAddress}
-                </code>
-              ) : (
-                <span role="status">Setting up your account</span>
-              )}
-              <button type="button" onClick={() => wallet.signOut?.()}>
-                Sign out
-              </button>
-            </>
-          ) : (
-            <button type="button" onClick={() => wallet.signIn?.()}>
-              Sign in with email or Google
-            </button>
+    <div className={`app ${S.min ? 'min' : ''}`}>
+      <aside><div className="in">
+        <button aria-label="Collapse sidebar" onClick={() => { S.min = !S.min; a.render(); }}><b>{S.min ? '›' : '‹'}</b><span>Collapse</span></button>
+        {Object.entries(R).filter(([k]) => S.u || PUB.includes(k)).map(([k, r]) => (
+          <a key={k} href={'#' + k} className={k === p ? 'on' : ''} title={r[1]}><b>{r[0]}</b><span>{r[1]}</span></a>
+        ))}
+      </div></aside>
+      <main key={p}>
+        <div className="top">
+          <span className="chip on">BSC testnet 97, test money</span>
+          <div className="row">
+            {S.u && S.data.address && <><span className="chip" style={{ userSelect: 'all' }} title="Your Lo account address">{S.data.address.slice(0, 8)}…{S.data.address.slice(-6)}</span><Copy text={S.data.address} label="Copy" /></>}
+            <button className="btn" onClick={() => (S.u ? a.signOut() : a.signIn())}>{S.u ? 'Sign out' : 'Sign in with email or Google'}</button>
+          </div>
+        </div>
+        <div className="layout" style={P[p] ? undefined : { gridTemplateColumns: '1fr' }}>
+          <div className="panel">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
+              <div><h1>{R[p][1]}</h1><p>{R[p][2]}</p></div>
+              <div className="row" style={{ gap: 24 }}>{(N[p] || []).map((n) => <div className="stat" key={n[1]}>{n[0]}<small>{n[1]}</small></div>)}</div>
+            </div>
+            <Body S={S} a={a} />
+          </div>
+          {P[p] && (
+            <div className="side">{P[p].map((n, i) => <Figure key={p + n} name={n} value={S.data.figures[n]} u={S.u} dark={!i} />)}</div>
           )}
         </div>
-      </header>
-      {!config.deployed ? (
-        <p className="banner" role="status">
-          Lo contracts are not deployed yet. Screens show honest unavailable
-          states and no placeholder numbers. Deployment waits for Shay audit
-          and approval.
-        </p>
-      ) : null}
-      <main>{children}</main>
-      <footer>
-        <p>
-          Testnet only. Mock tokens only. The advance is only safe if the
-          payer actually keeps paying through Lo. Addresses, timing and
-          payment existence are public; amounts stay encrypted.
-        </p>
-      </footer>
+      </main>
     </div>
   );
 }
+

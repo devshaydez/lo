@@ -19,7 +19,7 @@ No deployment, no testnet transactions and no hosting until Shay audits and appr
 - Gas report, local mock: `npm run gas:local`
 - Local deploy dry run: `npm run deploy:local`
 - Markdown link check: `npm run check-links`
-- Demo: app /demo screen is a labeled walkthrough until deployment. Shot list in docs/DEMO.md.
+- Demo: app #demo screen is a labeled walkthrough until deployment. Shot list in docs/DEMO.md.
 
 ## Rules
 

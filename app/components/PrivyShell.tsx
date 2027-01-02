@@ -6,6 +6,7 @@ import { createWalletClient, custom } from "viem";
 import { LoWalletProvider, type LoWallet } from "./wallet-context";
 import { BSC_TESTNET_CHAIN_ID } from "../lib/config";
 import { requestDrip } from "../lib/drip-client";
+import { registerApiBridge } from "../lib/api-bridge";
 
 function Inner({ children }: { children: ReactNode }) {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
@@ -96,6 +97,26 @@ function Inner({ children }: { children: ReactNode }) {
     },
   };
 
+  // Register the live session for lib/api.ts, the supplied frontend's
+  // module singleton. Every render, so closures stay current; cleared
+  // only on unmount.
+  useEffect(() => {
+    registerApiBridge({
+      ready: Boolean(ready),
+      authenticated: Boolean(authenticated),
+      wallet,
+      login: (email?: string) =>
+        email
+          ? login({
+              loginMethods: ["email"],
+              prefill: { type: "email", value: email },
+            })
+          : login({ loginMethods: ["google"] }),
+      logout: () => void logout(),
+    });
+  });
+  useEffect(() => () => registerApiBridge(null), []);
+
   return <LoWalletProvider value={wallet}>{children}</LoWalletProvider>;
 }
 
@@ -114,6 +135,11 @@ export function PrivyShell({
         appearance: { theme: "light", accentColor: "#14532d" },
         embeddedWallets: {
           ethereum: { createOnLogin: "users-without-wallets" },
+          // No wallet UI anywhere: embedded signing and transactions are
+          // silent. The supplied action modal is a native dialog in the
+          // top layer, so a Privy wallet prompt would also be hidden
+          // behind it.
+          showWalletUIs: false,
         },
         defaultChain: bscTestnet,
         supportedChains: [bscTestnet],

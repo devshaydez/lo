@@ -278,6 +278,9 @@ export async function executeContractAction(args: {
   fields: Record<string, FormDataEntryValue>;
   deps?: Partial<ExecuteDeps>;
   onProgress?: (progress: Progress) => void;
+  // Called once per transaction after its receipt confirms success, so
+  // the supplied frontend modal can list real hashes as they land.
+  onTxHash?: (txHash: string) => void;
 }): Promise<ExecutionResult> {
   const { action, config, wallet, fields } = args;
   if (!config.deployed) throw new Error("Lo contracts are not deployed yet.");
@@ -320,6 +323,7 @@ export async function executeContractAction(args: {
         [...txHashes],
       );
     }
+    args.onTxHash?.(txHash);
     return receipt;
   }
 
@@ -912,7 +916,13 @@ export async function executeContractAction(args: {
 
     case "income-proof": {
       const proof = addressOf("incomeProof");
-      const payer = await resolve("payer email");
+      // The supplied form has no payer field; lib/api.ts derives the one
+      // payer from Payment events and passes the address directly. The
+      // email path stays for callers that collect it.
+      const payerAddress = String(fields["payer address"] ?? "").trim();
+      const payer = isAddress(payerAddress)
+        ? payerAddress
+        : await resolve("payer email");
       const verifier = await resolve("verifier email");
       const expiry = dateToUnix(fields["expiry date"], "expiry date", now);
       const label = String(fields["label"] ?? "").trim();

@@ -16,7 +16,7 @@ import {
   resetServerStoresForTests,
   selectStores,
   type QueryFn,
-} from "../lib/store";
+} from "../lib/server-store";
 import {
   PrivyAuthError,
   resetPrivyJwksCacheForTests,

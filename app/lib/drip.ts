@@ -20,7 +20,7 @@
 import { parseEther, recoverMessageAddress } from "viem";
 import type { PrivySession } from "./privy-server";
 import { RATE_LIMITS, rateLimit } from "./server";
-import type { ServerStores } from "./store";
+import type { ServerStores } from "./server-store";
 
 export type DripDeps = {
   getBalance: (address: string) => Promise<bigint>;

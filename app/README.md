@@ -1,12 +1,15 @@
 # Lo app
 
-Next.js app for Lo. Role screens for payer, contractor, issuer, lender,
-accountant, verifier, public verify and a labeled demo walkthrough. Every
-action shows the M13 visibility panel from `lib/visibility.ts`.
-
-Status: contracts are not deployed and Privy sign-in is not configured, so
-screens render honest unavailable states with no placeholder numbers and no
-fake login. The app must build with no environment variables set.
+Next.js app for Lo. The frontend is Shay's supplied design, unchanged:
+a hash SPA with landing, payer, contractor, issuer, lender, accountant,
+verifier, public verify, demo walkthrough and invite screens at #home,
+#payer and so on. The only routes are / and /invite (the invite magic
+link target, which preserves its token and renders the same app).
+`lib/api.ts` wires the supplied screens to Privy sign-in, the deployed
+contracts through `lib/execute.ts`, and the invite server routes. Every
+figure is read or decrypted from chain or absent; there are no mock
+numbers. The app must build with no environment variables set, rendering
+honest unavailable states.
 
 Every action in `lib/contracts.ts` has an execution path in
 `lib/execute.ts` through the signed in embedded wallet: fund (mint,
@@ -49,7 +52,7 @@ and drip limits survive restarts and do not reset per invocation. The
 keeper runs as its own process against the same database.
 
 The schema is created automatically on first use from
-`app/lib/store.ts`, mirroring `app/db/migrations/001_lo_server.sql`, so
+`app/lib/server-store.ts`, mirroring `app/db/migrations/001_lo_server.sql`, so
 a fresh database needs no manual migration step. Applying the file by
 hand is optional. Postgres TLS is explicit in `app/lib/pg-config.ts`:
 `sslmode=require` and Render and Neon hosts get TLS with
